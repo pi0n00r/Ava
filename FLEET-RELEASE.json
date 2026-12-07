@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "project": "Ava",
-  "release": "7.8.0",
-  "sourceCommit": "f9c3c5dd5822bb6a51100c9e88c169a24250c430",
-  "sourceTree": "abdba82eb4253cb83defcb185635c842b4ec781d",
+  "release": "7.8.1",
+  "sourceCommit": "5d330ae397e07484259ce05b206277f21cfb5b57",
+  "sourceTree": "9bbd8cb7b36b6556eef20d31b8cd24636b3e0041",
   "reconstructionBoundaryCommit": "ac59ca088cacd76d71291bf9bec6827c104f913f",
   "upstreamBaseCommit": "64df6909c865da3c067d4bc639b40241852339b5",
   "provenanceBridgeCommit": "4546da569ff13e07976a0cb34c1953a1b71a89dc",
@@ -30,7 +30,7 @@
     "6cdcc07d00b75dd36e6ad5ac06f5605038256cce",
     "c0862007919a299bf758ea32f7547339bf7f82cc"
   ],
-  "status": "post_review_caller_teardown_fix_source_tests_passed",
+  "status": "caller_teardown_fix_versioned_source_tests_passed",
   "withdrawnFleetFixes": [
     {
       "commit": "6ffb1218c532a62e385b23c419e6841ac9881fa1",
@@ -150,5 +150,7 @@
     "correctionCommit": "0cc235ff3015f1d128898d9b98434d38b19f8503",
     "furtherReviewRequested": false,
     "operatorDirectedFinalReview": true
-  }
+  },
+  "previousDeployedSource": "edd6ce903de7092ce9e3c7daf2f3bbd4d6135a1f",
+  "postDeploymentFixCommit": "f9c3c5dd5822bb6a51100c9e88c169a24250c430"
 }

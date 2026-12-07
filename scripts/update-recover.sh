@@ -41,11 +41,11 @@ usage() {
 Usage:
   sudo bash scripts/update-recover.sh [options]
 
-For a stuck upgrade, use a verified maintained v7.8.0 release tag
+For a stuck upgrade, use a verified maintained v7.8.1 release tag
 from the upgrade guide. Choose 7.7.6 for the first hop or 8.x for the major hop.
 Do not use the v7.7.5 script or substitute main. If no corrected tag is
-available, stop and get upgrade help. Run this only after v7.8.0 is published:
-  AAVA_RECOVERY_REF=v7.8.0
+available, stop and get upgrade help. Run this only after v7.8.1 is published:
+  AAVA_RECOVERY_REF=v7.8.1
   AAVA_RECOVERY_STATUS=0
   AAVA_RECOVERY_SCRIPT="$(mktemp)" &&
     curl -fsSL "https://raw.githubusercontent.com/pi0n00r/Ava/${AAVA_RECOVERY_REF}/scripts/update-recover.sh" -o "${AAVA_RECOVERY_SCRIPT}" &&
