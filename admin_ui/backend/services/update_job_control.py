@@ -323,7 +323,7 @@ def cancel_stopped_job(root: Path, host_root: str, job_id: str, expected_state: 
             raise Blocked("AVA could not identify an interrupted update for this installation. 1. Refresh Recent Runs. 2. If the job still blocks updates, follow the host steps in Interrupted updates.")
         activity = _quiet_starting_files(path, job) if starting else None
         with file_lock(directory / 'update.lock',
-                       'An update or rollback is using this installation. 1. Wait for it to finish. 2. Refresh Recent Runs and try again.', create=starting):
+                       'An update or rollback is using this installation. 1. Wait for it to finish. 2. Refresh Recent Runs and try again.', create=True):
             deadline = time.monotonic() + 8 if deadline is None else deadline
             daemon = _prove_installation(client, root, host_root, deadline, recorded_daemon=job.get('runner_daemon_id'))
             _prove_no_runners(client, job_id, host_root, deadline)

@@ -50,6 +50,15 @@ def test_reconciliation_proves_absence_without_changing_the_job(setup):
     assert json.loads(path.read_text())['status'] == 'running'
 
 
+def test_running_job_can_be_reconciled_when_update_lock_is_missing(setup):
+    root, path, job, client = setup
+    (root / '.agent/updates/update.lock').unlink()
+    result = control.cancel_stopped_job(root, str(root), JOB, control.state_hash(job),
+                                        actor='synthetic-admin', client=client)
+    assert result['status'] == 'cancelled'
+    assert (root / '.agent/updates/update.lock').is_file()
+
+
 def test_reconciliation_does_not_present_an_absence_claim_while_lease_is_held(setup):
     root, path, job, client = setup
     lease = root / '.agent/updates/control.lock'

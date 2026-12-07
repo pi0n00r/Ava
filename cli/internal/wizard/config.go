@@ -79,6 +79,8 @@ type Config struct {
 
 	// loaded holds each .env value as read, so SaveEnv can tell what was edited.
 	loaded map[string]string
+	// effective holds values after YAML precedence, before operator edits.
+	effective map[string]string
 
 	// File paths
 	EnvPath  string
@@ -460,6 +462,10 @@ func (c *Config) loadYAML() error {
 	if port != "" {
 		c.AudioSocketPort = port
 	}
+	c.effective = map[string]string{
+		"AUDIO_TRANSPORT": c.AudioTransport,
+		"AUDIOSOCKET_PORT": c.AudioSocketPort,
+	}
 	return nil
 }
 
@@ -512,8 +518,18 @@ func (c *Config) SaveEnv() error {
 	// Apply updates
 	for key, value := range updates {
 		// Skip empty values, and leave unedited lines exactly as written.
-		if value == "" || value == c.loaded[key] {
+		initial := c.loaded[key]
+		if effective, ok := c.effective[key]; ok {
+			initial = effective
+		}
+		if value == "" || value == initial {
 			continue
+		}
+		if key == "AUDIOSOCKET_PORT" {
+			port, err := strconv.Atoi(value)
+			if err != nil || port < 1024 || port > 65535 {
+				return fmt.Errorf("AUDIOSOCKET_PORT must be between 1024 and 65535")
+			}
 		}
 		encoded, err := quoteEnvValue(value)
 		if err != nil {
@@ -587,7 +603,7 @@ func (c *Config) SaveYAML(template string) error {
 		yamlData["audio_transport"] = c.AudioTransport
 	}
 	if c.yamlAudioSocketPort != "" && c.AudioSocketPort != c.yamlAudioSocketPort {
-		if port, err := strconv.Atoi(c.AudioSocketPort); err == nil && port >= 1 && port <= 65535 {
+		if port, err := strconv.Atoi(c.AudioSocketPort); err == nil && port >= 1024 && port <= 65535 {
 			block, _ := yamlData["audiosocket"].(map[string]interface{})
 			if block == nil {
 				block = map[string]interface{}{}

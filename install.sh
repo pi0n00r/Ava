@@ -996,7 +996,10 @@ configure_env() {
     upsert_env ASTERISK_ARI_SCHEME "$ASTERISK_ARI_SCHEME"
     upsert_env ASTERISK_ARI_SSL_VERIFY "$ASTERISK_ARI_SSL_VERIFY"
     upsert_env ASTERISK_ARI_USERNAME "$ASTERISK_ARI_USERNAME"
-    upsert_env ASTERISK_ARI_PASSWORD "$ASTERISK_ARI_PASSWORD"
+    # A blank prompt means retain the existing encoded .env line byte-for-byte.
+    if [ -n "$ASTERISK_ARI_PASSWORD_INPUT" ]; then
+        upsert_env ASTERISK_ARI_PASSWORD "$ASTERISK_ARI_PASSWORD"
+    fi
     # API keys are now set by prompt_required_api_keys() after provider selection
 
     # Greeting and AI Role prompts (idempotent; prefill from .env if present)

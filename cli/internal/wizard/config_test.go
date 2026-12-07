@@ -435,6 +435,17 @@ func TestTransportChoiceOverridesYAML(t *testing.T) {
 		if cfg.AudioTransport != "audiosocket" || cfg.AudioSocketPort != "8090" {
 			t.Errorf("current = %q port %q, want the YAML values", cfg.AudioTransport, cfg.AudioSocketPort)
 		}
+		before, err := os.ReadFile(".env")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.SaveEnv(); err != nil {
+			t.Fatal(err)
+		}
+		after, err := os.ReadFile(".env")
+		if err != nil || string(after) != string(before) {
+			t.Fatalf("unchanged YAML values rewrote .env: %v", err)
+		}
 
 		// Keeping the current values must not add an override.
 		if err := cfg.SaveYAML(""); err != nil {
@@ -454,7 +465,7 @@ func TestTransportChoiceOverridesYAML(t *testing.T) {
 		}
 
 		// A value the engine could not load stays out of YAML.
-		for _, invalid := range []string{"abc", "0", "65536"} {
+		for _, invalid := range []string{"abc", "0", "1000", "65536"} {
 			cfg, err = LoadConfig()
 			if err != nil {
 				t.Fatal(err)

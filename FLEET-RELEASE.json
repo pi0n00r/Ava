@@ -90,35 +90,35 @@
       "upstreamCommit": "266ea6a2ea42ddde8d1c4d6481843914d4b0a8bc",
       "appliedCommit": "29b9bb625734adbc7196f74ce9cf650db16fc08f",
       "scope": [
-        "Changelog only."
+        "Preserve untouched environment values and quote edited values in agent setup, with tests and changelog."
       ]
     },
     {
       "upstreamCommit": "59c3eff6635d8aa3360790893b4b80914dfad6de",
       "appliedCommit": "d1cdfc21e50830c06e023a15d0372765b52ffe55",
       "scope": [
-        "Changelog only."
+        "Apply selected transport and AudioSocket port in agent setup, with tests and changelog."
       ]
     },
     {
       "upstreamCommit": "f5848aec7d2ad2108548dccab09aa52eb748c55f",
       "appliedCommit": "0ebef546690004a9e66e9e6d468cbbc235e6ad3a",
       "scope": [
-        "Changelog only."
+        "Update the Admin UI cross-spawn development dependency and lockfile."
       ]
     },
     {
       "upstreamCommit": "717cba023a7849c9d4e2ca0327ff501b45406351",
       "appliedCommit": "3756eb719919c4e8e749740fbadb30958114ec6c",
       "scope": [
-        "Changelog only."
+        "Render update previews without storage warnings and align agent preflight output."
       ]
     },
     {
       "upstreamCommit": "7309752c07b50085023889d3bdf3e33b13e28393",
       "appliedCommit": "20fe14c4a63e3cc0f78759271b212b968decd81d",
       "scope": [
-        "Changelog only."
+        "Match decoded transcript text in call-history search, with tests and changelog."
       ]
     },
     {

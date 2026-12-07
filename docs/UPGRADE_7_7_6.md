@@ -213,8 +213,8 @@ AAVA_RECOVERY_REF='release/7.7'
 AAVA_REPO='/REPLACE_WITH_CONFIRMED_INSTALLATION_PATH'
 (
   set -e
-  if ! [[ "$AAVA_RECOVERY_REF" =~ ^(release/7\.7|v7\.7\.6(-rc[.-]?[0-9]+)?)$ ]]; then
-    printf '%s\n' 'Replace AAVA_RECOVERY_REF with a verified corrected 7.7.6 release or RC tag or release/7.7. Do not use v7.7.5 or main.' >&2
+  if ! [[ "$AAVA_RECOVERY_REF" =~ ^(release/7\.7|v7\.7\.(6|7)(-rc[.-]?[0-9]+)?)$ ]]; then
+    printf '%s\n' 'Replace AAVA_RECOVERY_REF with a verified 7.7.6 or 7.7.7 release or RC tag or release/7.7. Do not use v7.7.5 or main.' >&2
     exit 2
   fi
   case "$AAVA_REPO" in

@@ -642,9 +642,7 @@ func acquireUpdateLock(repoRoot string) (func(), error) {
 	_, _ = f.Seek(0, 0)
 	_, _ = f.WriteString(fmt.Sprintf("pid=%d started_at=%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339)))
 	return func() {
-		// Remove while still locked so no concurrent acquirer adopts the stale
-		// entry; a crashed run keeps the file for stale-lock reconciliation.
-		_ = os.Remove(lockPath)
+		// Keep the path as the common lock identity for recovery and other acquirers.
 		unlockUpdateFile(f)
 		_ = f.Close()
 	}, nil

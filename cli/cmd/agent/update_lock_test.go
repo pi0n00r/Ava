@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestAcquireUpdateLockRemovesFileOnRelease(t *testing.T) {
+func TestAcquireUpdateLockKeepsFileOnRelease(t *testing.T) {
 	root := t.TempDir()
 	lockPath := filepath.Join(root, ".agent", "updates", "update.lock")
 	release, err := acquireUpdateLock(root)
@@ -23,16 +23,16 @@ func TestAcquireUpdateLockRemovesFileOnRelease(t *testing.T) {
 		t.Fatal("second acquisition succeeded while the lock was held")
 	}
 	release()
-	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
-		t.Fatalf("update.lock left behind after release: %v", err)
+	if _, err := os.Stat(lockPath); err != nil {
+		t.Fatalf("update.lock missing after release: %v", err)
 	}
 	again, err := acquireUpdateLock(root)
 	if err != nil {
 		t.Fatalf("reacquire after release: %v", err)
 	}
 	again()
-	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
-		t.Fatalf("update.lock left behind after second release: %v", err)
+	if _, err := os.Stat(lockPath); err != nil {
+		t.Fatalf("update.lock missing after second release: %v", err)
 	}
 }
 
@@ -51,8 +51,8 @@ func TestUpdateReleasesLockAfterCompletionAndFailure(t *testing.T) {
 	if err := runUpdate(); err == nil || !strings.Contains(err.Error(), "synthetic build failure") {
 		t.Fatalf("expected build failure, got %v", err)
 	}
-	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
-		t.Fatalf("update.lock left behind after a failed update: %v", err)
+	if _, err := os.Stat(lockPath); err != nil {
+		t.Fatalf("update.lock missing after a failed update: %v", err)
 	}
 
 	runDockerCommandForUpdate = normalRun
@@ -63,7 +63,7 @@ func TestUpdateReleasesLockAfterCompletionAndFailure(t *testing.T) {
 	if head, _ := gitRevParse("HEAD"); head != target {
 		t.Fatalf("fixture did not advance Git: %s", head)
 	}
-	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
-		t.Fatalf("update.lock left behind after a completed update: %v", err)
+	if _, err := os.Stat(lockPath); err != nil {
+		t.Fatalf("update.lock missing after a completed update: %v", err)
 	}
 }
