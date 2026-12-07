@@ -118,7 +118,7 @@ if _is_remote_bind and _raw_jwt_secret in _placeholder_secrets:
         _uvicorn_host,
     )
 
-from api import config, system, live_status, wizard, logs, local_ai, ollama, mcp, calls, outbound, vicidial, tools, docs, custom_models, agents, support, pushover, speech  # noqa: E402
+from api import config, system, live_status, wizard, logs, local_ai, ollama, mcp, calls, outbound, pbx_media, vicidial, tools, docs, custom_models, agents, support, pushover, speech  # noqa: E402
 import auth  # noqa: E402
 from agents_store import AgentsStore  # noqa: E402
 
@@ -156,7 +156,7 @@ Most endpoints require JWT authentication. Obtain a token via `POST /api/auth/lo
 |---------|-----------|
 | **AI Engine Health Server** (port 15000) | `/health`, `/metrics`, `/live`, `/ready`, `/reload` |
 """,
-    version="7.7.7",
+    version="7.8.0",
     docs_url="/docs" if _enable_api_docs else None,
     redoc_url="/redoc" if _enable_api_docs else None,
     openapi_url="/openapi.json" if _enable_api_docs else None,
@@ -255,6 +255,7 @@ app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
 from api import upgrade_prep as upgrade_prep_api
 app.include_router(upgrade_prep_api.router, prefix="/api/upgrade-prep", tags=["preparation"])
 app.include_router(speech.router)
+app.include_router(pbx_media.router)
 
 # Protected routes
 app.include_router(config.router, prefix="/api/config", tags=["config"], dependencies=[Depends(auth.get_current_user)])

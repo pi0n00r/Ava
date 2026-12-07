@@ -217,11 +217,17 @@ async def test_stasis_setup_failure_has_an_initial_diagnostics_snapshot():
     engine.vad_manager = None
     engine._cleanup_call = AsyncMock()
     captured = []
+    registered_sessions = []
+    registered_entries = []
+    current_save_calls = []
 
-    async def save(session, *, new=False):
+    async def save(session, *, new=False, require_current=False):
         if new:
+            registered_entries.append(engine._caller_setup_entries[session.call_id])
+            registered_sessions.append(session)
             captured.append(deepcopy(session.diagnostics_snapshot))
             return
+        current_save_calls.append((session, require_current))
         raise RuntimeError("fail after initial session registration")
 
     engine._save_session = save
@@ -232,9 +238,13 @@ async def test_stasis_setup_failure_has_an_initial_diagnostics_snapshot():
         {"caller": {"name": "Test", "number": "anonymous"}},
     )
 
+    assert current_save_calls == [(registered_sessions[0], True)]
     assert captured[0]["configured"]["provider"]["model"] == "gemini-live"
     assert captured[0]["resolved"]["provider_name"] == "google_live"
     engine._cleanup_call.assert_awaited_once_with(
         "setup-failure-call",
         force_caller_hangup=True,
+        expected_session=registered_sessions[0],
+        expected_setup_entry=registered_entries[0],
     )
+    assert engine._cleanup_call.await_args.kwargs["expected_session"].call_id == "setup-failure-call"

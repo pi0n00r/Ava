@@ -1,12 +1,11 @@
-# Asterisk AI Voice Agent - Installation and Upgrade Guide (v7.7)
+# Asterisk AI Voice Agent - Installation and Upgrade Guide (v7.8)
 
-This guide covers fresh installations and the supported upgrade path to the maintained fork's v7.7.7.
-Release-pinned commands require the maintained v7.7.7 tag and artifacts to be published.
+This guide covers fresh installations and the supported upgrade path to the maintained fork's v7.8.0.
+Release-pinned commands require the maintained v7.8.0 tag and artifacts to be published.
 Until then, stable operators should use the latest published release's guide.
-For an explicitly authorized pre-release upgrade, maintainers can substitute
-`--ref release/7.7` or `AAVA_RECOVERY_REF=release/7.7` only after that exact
-maintenance-branch revision has passed the required checks. This is development code, not a
-published release; never silently fall back from a missing release tag.
+Maintainer-directed candidate testing uses an exact reviewed commit and matching
+immutable images after its acceptance gates pass. Never silently fall back from
+a missing release tag.
 For release-specific behavior changes, also read the
 [v7.7.6 migration notes](MIGRATION.md#v775-to-v776). Operators upgrading from
 v7.3.x or earlier must also follow the [v7.4 Agent migration](MIGRATION.md#v73x-to-v740).
@@ -63,33 +62,31 @@ For a historical upgrade to v7.7.3, use the
 For a historical upgrade to v7.7.4, use the
 [v7.7.4 installation guide](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/v7.7.4/docs/INSTALLATION.md#upgrade-to-v774-existing-checkout).
 
-## Upgrade to v7.7.7 (Existing Checkout)
+## Upgrade to v7.8.0 (Existing Checkout)
 
-The maintained v7.7.7 release adds eight selected fixes to reduced v7.7.6.1.
+The maintained v7.8.0 release adds corrected outbound-call ownership and remote-PBX media to the maintained v7.7.7 baseline.
 It retains the 7.x Compose layout, services, account format and data. No new
 8.x preparation or migration is included. Review the
-[release notes](releases/v7.7.7.md) and
-[validation status](baselines/golden/v7.7.7-validation-matrix.md).
+[release notes](releases/v7.8.0.md) and
+[validation status](baselines/golden/v7.8.0-validation-matrix.md).
 
-The maintained v7.7.7 tag and artifacts are not available until the maintainer publishes
+The maintained v7.8.0 tag and artifacts are not available until the maintainer publishes
 this candidate. The commands below require that publication. A maintainer-directed
-candidate evaluation uses **Updates → Advanced → release/7.7**, on the exact
-reviewed maintenance-branch head. If the old page cannot discover that branch, use the
+candidate evaluation uses an exact reviewed commit and matching images. If the old page cannot discover that branch, use the
 [target-versioned CLI fallback](UPGRADE_7_7_6.md#source-775-cli-fallback). Do not substitute `main`.
 
 1. Keep a private, coherent backup of settings, credentials, databases, model
    volumes and local changes. Review the existing [backup procedure](#0-record-local-changes-and-take-a-backup).
 2. Block new calls in the PBX and wait for current calls to finish. Keep new calls
    blocked throughout update and verification.
-3. In **System → Updates**, click **Check updates**, choose the verified maintained 7.7.7
+3. In **System → Updates**, click **Check updates**, choose the verified maintained 7.8.0
    target and review its preview. Keep the Admin UI and host CLI update options on.
-   After 8.0 is published, choose **Advanced → release/7.7** first if you still run
-   7.7.5 or older; older Stable pages may offer 8.0 directly.
+   Use **Advanced** to select the verified v7.8.0 target when an older Stable
+   page offers a different release.
 4. Choose the local-change policy deliberately and start the update. For the host
    CLI route from 7.7.5 or older, follow the complete
    [target-versioned recovery bootstrap](UPGRADE_7_7_6.md#first-hop-776).
-   Select the verified maintained `v7.7.7` tag after publication, or the reviewed `release/7.7`
-   head before tagging. The fetched script installs the selected target CLI and
+   Select the verified maintained `v7.8.0` tag after publication. The fetched script installs the selected target CLI and
    updates with `--self-update=false`; the old installed CLI alone cannot supply
    Admin’s preparation identity. Follow the guide’s stopped/unreadable-job guards.
 
@@ -100,12 +97,10 @@ reviewed maintenance-branch head. If the old page cannot discover that branch, u
    Docker 23 or later and supported storage/capacity. Upgrade Docker or follow the
    refusal’s guarded host-CLI instructions; do not bypass an ownership or call guard.
 5. Hard-refresh the browser, verify the installed revision and services, and make
-   a test call before resuming normal admissions. Then open **Prepare for 8.0**.
-   Follow [the preparation guide](PREPARE_FOR_8.md); an unavailable 8.0 release is
-   expected until it is published.
+   a test call before resuming normal admissions. The 8.x migration workflow is outside this release.
 
 For an ownership refusal, use [Update file ownership](UPGRADE_7_7_6.md#update-file-ownership).
-The standalone recovery help pins `AAVA_RECOVERY_REF=v7.7.7`; a missing tag is a
+The standalone recovery help pins `AAVA_RECOVERY_REF=v7.8.0`; a missing tag is a
 reason to stop and obtain the correct published instructions, not to substitute
 another release. Keep backups and the saved update job through verification.
 
@@ -1131,3 +1126,8 @@ asterisk -rx "dialplan reload"
   If no output, your CPU lacks the required instructions and the fix above is needed.
 
 For more advanced troubleshooting, refer to the project's main `README.md` or open an issue in the repository.
+
+
+### Remote PBX outbound recordings
+
+See [the remote PBX media contract](REMOTE_PBX_MEDIA.md) for delivery setup, durable probe recovery, and required no-call and caller-heard acceptance.

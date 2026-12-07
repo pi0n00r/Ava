@@ -3665,11 +3665,15 @@ async def test_stasis_start_exception_requests_forced_caller_hangup():
     engine.ari_client = SimpleNamespace(
         send_command=AsyncMock(return_value={}),
         answer_channel=AsyncMock(side_effect=RuntimeError("answer failed")),
+        hangup_channel=AsyncMock(return_value=True),
     )
     engine.session_store = SimpleNamespace(
         get_by_call_id=AsyncMock(return_value=None),
+        get_by_channel_id=AsyncMock(return_value=None),
     )
-    engine._cleanup_call = AsyncMock()
+    engine._seen_caller_stasis_channels = set()
+    engine._attended_transfer_agent_channel_to_call_id = {}
+    engine._persist_abandoned_call_history = AsyncMock()
 
     await Engine._handle_caller_stasis_start_hybrid(
         engine,
@@ -3677,9 +3681,9 @@ async def test_stasis_start_exception_requests_forced_caller_hangup():
         {"caller": {"name": "VICIdial", "number": "M4050908070000012345"}},
     )
 
-    engine._cleanup_call.assert_awaited_once_with(
-        "ari-setup-failure", force_caller_hangup=True
-    )
+    engine.ari_client.hangup_channel.assert_awaited_once_with("ari-setup-failure")
+    assert not engine._caller_setup_bridge_owners
+    engine._persist_abandoned_call_history.assert_awaited_once_with("ari-setup-failure")
 
 
 @pytest.mark.asyncio

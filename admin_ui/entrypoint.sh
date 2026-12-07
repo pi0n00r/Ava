@@ -64,4 +64,7 @@ elif [ -d "$project_root" ]; then
   chown -R appuser:appuser "$project_root/secrets"
 fi
 
+# Runtime-owned durable no-call probe records also work with root-installed kits.
+python -m services.pbx_probe_ownership
+
 exec gosu appuser "$@"

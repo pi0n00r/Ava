@@ -30,6 +30,11 @@ from .logging_config import get_logger
 
 logger = get_logger(__name__)
 
+def _media_uri_for_log(value: str) -> str:
+    # Query strings can contain fetch credentials, including signed media URLs.
+    return str(value).split("?", 1)[0].split("#", 1)[0]
+
+
 _UNSAFE_DIALPLAN_TARGET_RE = re.compile(r"[,()\x00-\x1f\x7f]")
 
 
@@ -691,6 +696,9 @@ class ARIClient:
         (useful for idempotent cleanup cases like 404 on DELETE of already-gone resources).
         """
         url = f"{self.http_url}/{resource}"
+        media_request = isinstance(data, dict) and (
+            "media" in data or data.get("variable") == "AAVA_CONSENT_PLAYBACK"
+        )
         
         try:
             options = {"json": data, "params": params}
@@ -701,6 +709,7 @@ class ARIClient:
                     return {"status": response.status, "reason": await response.text()}
                 if response.status >= 400:
                     reason = await response.text()
+                    logged_reason = "[media response omitted]" if media_request else reason
                     # Common benign case: reading a missing channel variable.
                     # Asterisk returns 404 with: {"message":"Provided variable was not found"}
                     # This is expected when probing optional vars (e.g., AI_CONTEXT/AAVA_*). Treat as debug.
@@ -716,7 +725,7 @@ class ARIClient:
                             method=method,
                             url=url,
                             status=response.status,
-                            reason=reason,
+                            reason=logged_reason,
                         )
                         return {"status": response.status, "reason": reason}
                     if tolerate_statuses and response.status in tolerate_statuses:
@@ -725,17 +734,17 @@ class ARIClient:
                             method=method,
                             url=url,
                             status=response.status,
-                            reason=reason,
+                            reason=logged_reason,
                         )
                     else:
-                        logger.error("ARI command failed", method=method, url=url, status=response.status, reason=reason)
+                        logger.error("ARI command failed", method=method, url=url, status=response.status, reason=logged_reason)
                     # Return a dict regardless for callers to branch on status
                     return {"status": response.status, "reason": reason}
                 if response.status == 204: # No Content
                     return {"status": response.status}
                 return await response.json()
         except (aiohttp.ClientConnectorError, aiohttp.InvalidURL) as e:
-            logger.error("ARI HTTP connection or URL failed", exc_info=True)
+            logger.error("ARI HTTP connection or URL failed", error_type=type(e).__name__, exc_info=not media_request)
             result = {"status": 503, "reason": str(e)}
             # Redirect-enabled requests may have reached an earlier endpoint.
             # Only a single-hop failure proves that no POST was submitted.
@@ -743,7 +752,7 @@ class ARIClient:
                 result["request_started"] = False
             return result
         except aiohttp.ClientError as e:
-            logger.error("ARI HTTP request failed", exc_info=True)
+            logger.error("ARI HTTP request failed", error_type=type(e).__name__, exc_info=not media_request)
             return {"status": 500, "reason": str(e)}
 
     async def originate_channel(
@@ -954,7 +963,7 @@ class ARIClient:
 
     async def play_media(self, channel_id: str, media_uri: str) -> Optional[Dict[str, Any]]:
         """Play media on a channel."""
-        logger.info("Playing media on channel", channel_id=channel_id, media_uri=media_uri)
+        logger.info("Playing media on channel", channel_id=channel_id, media_uri=_media_uri_for_log(media_uri))
         return await self.send_command("POST", f"channels/{channel_id}/play", data={"media": media_uri})
 
     async def play_sound(self, channel_id: str, sound_file: str, *, playback_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -980,25 +989,25 @@ class ARIClient:
                 logger.info(
                     "Channel playback started with deterministic ID",
                     channel_id=channel_id,
-                    media_uri=media_uri,
+                    media_uri=_media_uri_for_log(media_uri),
                     playback_id=playback_id,
                 )
                 return True
             logger.error(
                 "Failed to start channel playback with deterministic ID",
                 channel_id=channel_id,
-                media_uri=media_uri,
+                media_uri=_media_uri_for_log(media_uri),
                 playback_id=playback_id,
-                response=response,
+                response_status=response.get("status") if isinstance(response, dict) else None,
             )
             return False
-        except Exception:
+        except Exception as exc:
             logger.error(
                 "Error starting channel playback with deterministic ID",
                 channel_id=channel_id,
-                media_uri=media_uri,
+                media_uri=_media_uri_for_log(media_uri),
                 playback_id=playback_id,
-                exc_info=True,
+                error_type=type(exc).__name__,
             )
             return False
 
@@ -1024,6 +1033,66 @@ class ARIClient:
         except Exception:
             logger.error("Failed to set channel variable", channel_id=channel_id, variable=variable, exc_info=True)
             return False
+
+    async def set_channel_var_result(
+        self,
+        channel_id: str,
+        variable: str,
+        value: str = "",
+    ) -> Tuple[Optional[bool], Optional[int]]:
+        """Return the tri-state outcome and HTTP status of setting a channel variable.
+
+        - ``(True, status)``: confirmed 2xx or empty-dict response.
+        - ``(False, status)``: explicit rejection (``request_started is False`` or
+          ``400 <= status < 500``, including ``404`` when the channel disappeared).
+        - ``(None, status)``: indeterminate result (``5xx``, ``3xx``, non-dict or
+          malformed response, or raised transport exception where Asterisk may
+          have applied the write before the response was lost).
+        """
+        try:
+            resp = await self.send_command(
+                "POST",
+                f"channels/{channel_id}/variable",
+                data={"variable": variable, "value": value},
+                allow_redirects=False,
+            )
+        except Exception:
+            logger.error(
+                "Failed to set channel variable",
+                channel_id=channel_id,
+                variable=variable,
+                # Transport exceptions may embed credential-bearing media URIs.
+                # The indeterminate result is sufficient; omit exception text.
+            )
+            return (None, None)
+
+        if not isinstance(resp, dict):
+            return (None, None)
+
+        raw_status = resp.get("status")
+        status_code: Optional[int] = None
+        if type(raw_status) is int:
+            status_code = raw_status
+        elif isinstance(raw_status, str) and raw_status.isascii() and raw_status.isdigit():
+            status_code = int(raw_status) if len(raw_status) == 3 else None
+        if status_code is not None and not 100 <= status_code <= 599:
+            status_code = None
+
+        if resp.get("request_started") is False:
+            return (False, status_code)
+
+        if raw_status is None:
+            if not resp:
+                return (True, None)
+            return (None, None)
+
+        if status_code is None:
+            return (None, None)
+        if 200 <= status_code < 300:
+            return (True, status_code)
+        if 400 <= status_code < 500:
+            return (False, status_code)
+        return (None, status_code)
 
 
     async def create_bridge(self, bridge_type: str = "mixing") -> Optional[str]:
@@ -1211,7 +1280,7 @@ class ARIClient:
                 logger.debug("File created successfully", path=container_path, size=file_size)
                 
                 # File is ready for playback
-                logger.debug("Attempting to play media", channel_id=channel_id, media_uri=asterisk_media_uri)
+                logger.debug("Attempting to play media", channel_id=channel_id, media_uri=_media_uri_for_log(asterisk_media_uri))
 
             playback = await self.play_media(channel_id, asterisk_media_uri)
             if playback and 'id' in playback:
@@ -1576,21 +1645,21 @@ class ARIClient:
                 playback_id = response["id"]
                 logger.info("Bridge playback started", 
                            bridge_id=bridge_id, 
-                           media_uri=media_uri,
+                           media_uri=_media_uri_for_log(media_uri),
                            playback_id=playback_id)
                 return playback_id
             else:
                 logger.error("Failed to start bridge playback", 
                             bridge_id=bridge_id, 
-                            media_uri=media_uri,
-                            response=response)
+                            media_uri=_media_uri_for_log(media_uri),
+                            response_status=response.get("status") if isinstance(response, dict) else None)
                 return None
                 
         except Exception as e:
             logger.error("Error starting bridge playback", 
                         bridge_id=bridge_id, 
-                        media_uri=media_uri,
-                        error=str(e))
+                        media_uri=_media_uri_for_log(media_uri),
+                        error_type=type(e).__name__)
             return None
 
     async def play_media_on_bridge_with_id(self, bridge_id: str, media_uri: str, playback_id: str) -> bool:
@@ -1612,23 +1681,23 @@ class ARIClient:
             if response and response.get("id") == playback_id:
                 logger.info("Bridge playback started with deterministic ID", 
                            bridge_id=bridge_id, 
-                           media_uri=media_uri,
+                           media_uri=_media_uri_for_log(media_uri),
                            playback_id=playback_id)
                 return True
             else:
                 logger.error("Failed to start bridge playback with deterministic ID", 
                             bridge_id=bridge_id, 
-                            media_uri=media_uri,
+                            media_uri=_media_uri_for_log(media_uri),
                             playback_id=playback_id,
-                            response=response)
+                            response_status=response.get("status") if isinstance(response, dict) else None)
                 return False
                 
         except Exception as e:
             logger.error("Error starting bridge playback with deterministic ID", 
                         bridge_id=bridge_id, 
-                        media_uri=media_uri,
+                        media_uri=_media_uri_for_log(media_uri),
                         playback_id=playback_id,
-                        error=str(e))
+                        error_type=type(e).__name__)
             return False
 
     async def create_external_media(self, external_host: str, external_port: int, fmt: str = "ulaw", direction: str = "both") -> Optional[str]:

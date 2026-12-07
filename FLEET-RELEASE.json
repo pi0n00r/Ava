@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "project": "Ava",
-  "release": "7.7.7",
-  "sourceCommit": "58b808d3357d74ccb59dddcfb8b35a66cbc5656b",
-  "sourceTree": "9a9ed4c51e7ff03a0eed5422ca9c86f52f8e7738",
+  "release": "7.8.0",
+  "sourceCommit": "0cc235ff3015f1d128898d9b98434d38b19f8503",
+  "sourceTree": "19ec2436e2cb7f8702e751e2721b6879235c3011",
   "reconstructionBoundaryCommit": "ac59ca088cacd76d71291bf9bec6827c104f913f",
   "upstreamBaseCommit": "64df6909c865da3c067d4bc639b40241852339b5",
   "provenanceBridgeCommit": "4546da569ff13e07976a0cb34c1953a1b71a89dc",
@@ -30,7 +30,7 @@
     "6cdcc07d00b75dd36e6ad5ac06f5605038256cce",
     "c0862007919a299bf758ea32f7547339bf7f82cc"
   ],
-  "status": "selective_7x_source_verified",
+  "status": "final_review_findings_resolved_source_tests_passed",
   "withdrawnFleetFixes": [
     {
       "commit": "6ffb1218c532a62e385b23c419e6841ac9881fa1",
@@ -70,9 +70,6 @@
     "consent-playback log redaction"
   ],
   "excludedScopes": [
-    "new outbound post-answer/caller lifecycle stack",
-    "remote-PBX signed media and probe lifecycle stack",
-    "dependent lease-admission/schema changes",
     "new 8.x readiness and features",
     "unselected upstream v7.7.7 release and readiness changes"
   ],
@@ -138,5 +135,19 @@
         "Exclude new Prepare-for-8 documentation and topology-specific automatic expansion guidance."
       ]
     }
-  ]
+  ],
+  "recodeBaseCommit": "1afc3629b700437dc253eeb4a7609ec4bb440056",
+  "recodeCommits": [
+    "8e1748a425745b9165f003840324c0623f02e093",
+    "d9658e407713b8bcda4d7c0212a4a6681d9fe6e8",
+    "0cc235ff3015f1d128898d9b98434d38b19f8503"
+  ],
+  "finalReview": {
+    "pullRequest": "https://github.com/pi0n00r/Ava/pull/2",
+    "reviewId": 6218353423,
+    "reviewedCommit": "b50a82067036575682c09d53879735b38b8f066e",
+    "correctionCommit": "0cc235ff3015f1d128898d9b98434d38b19f8503",
+    "furtherReviewRequested": false,
+    "operatorDirectedFinalReview": true
+  }
 }

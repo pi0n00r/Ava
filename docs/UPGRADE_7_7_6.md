@@ -209,12 +209,12 @@ If it refuses, preserve the message and use the broader reviewed recovery below.
 ### First hop: 7.7.6
 
 ```bash
-AAVA_RECOVERY_REF='release/7.7'
+AAVA_RECOVERY_REF='v7.8.0'
 AAVA_REPO='/REPLACE_WITH_CONFIRMED_INSTALLATION_PATH'
 (
   set -e
-  if ! [[ "$AAVA_RECOVERY_REF" =~ ^(release/7\.7|v7\.7\.(6|7)(-rc[.-]?[0-9]+)?)$ ]]; then
-    printf '%s\n' 'Replace AAVA_RECOVERY_REF with a verified 7.7.6 or 7.7.7 release or RC tag or release/7.7. Do not use v7.7.5 or main.' >&2
+  if ! [[ "$AAVA_RECOVERY_REF" =~ ^v7\.(7\.(6(\.1)?|7)|8\.0)$ ]]; then
+    printf '%s\n' 'Replace AAVA_RECOVERY_REF with a verified maintained v7.7.6, v7.7.6.1, v7.7.7 or v7.8.0 tag. Do not use v7.7.5 or main.' >&2
     exit 2
   fi
   case "$AAVA_REPO" in
@@ -228,7 +228,7 @@ AAVA_REPO='/REPLACE_WITH_CONFIRMED_INSTALLATION_PATH'
   esac
   AAVA_RECOVERY_SCRIPT="$(mktemp)"
   trap 'rm -f -- "$AAVA_RECOVERY_SCRIPT"' EXIT
-  curl -fsSL "https://raw.githubusercontent.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/$AAVA_RECOVERY_REF/scripts/update-recover.sh" -o "$AAVA_RECOVERY_SCRIPT"
+  curl -fsSL "https://raw.githubusercontent.com/pi0n00r/Ava/$AAVA_RECOVERY_REF/scripts/update-recover.sh" -o "$AAVA_RECOVERY_SCRIPT"
   sudo bash "$AAVA_RECOVERY_SCRIPT" --repo "$AAVA_REPO" --ref "$AAVA_RECOVERY_REF" --include-ui
 )
 ```

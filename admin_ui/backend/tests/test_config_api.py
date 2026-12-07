@@ -36,6 +36,20 @@ async def test_legacy_log_export_uses_safe_bounded_system_bundle(monkeypatch):
     assert captured["deprecated"] is True
 
 
+@pytest.fixture(autouse=True)
+def portable_config_fixture(tmp_path, monkeypatch):
+    """Use shipped defaults; the public checkout has no operator config tree."""
+    source = BACKEND_ROOT.parents[1] / "deploy/docker/defaults/ai-agent.yaml"
+    data = yaml.safe_load(source.read_text())
+    data["providers"].update({"google_live": {"type": "google_live"},
+                              "openai_realtime": {"type": "openai_realtime"}})
+    data.setdefault("streaming", {}).update(greeting_min_start_ms=0, greeting_rtp_wait_ms=0)
+    path = tmp_path / "fixture-ai-agent.yaml"
+    path.write_text(yaml.safe_dump(data))
+    monkeypatch.setattr(config.settings, "CONFIG_PATH", str(path))
+    monkeypatch.setattr(config.settings, "LOCAL_CONFIG_PATH", str(tmp_path / "fixture-ai-agent.local.yaml"))
+
+
 class _ProviderResponse:
     status_code = 200
 

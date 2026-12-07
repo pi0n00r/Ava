@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from src.engine import Engine, OUTBOUND_CUSTOM_VARS_MAX_SERIALIZED_BYTES
+from src.core.outbound_config import campaign_media_revision
 
 
 def _engine(*, readback, custom_vars=None):
@@ -28,19 +29,33 @@ def _engine(*, readback, custom_vars=None):
     engine._outbound_forced_hangup_tasks = {}
     engine._seen_outbound_channels = set()
     engine._set_outbound_agent_channel_vars = AsyncMock()
+    variables = {}
+    async def write(channel, variable, value):
+        variables[variable] = str(value)
+        return True
+    async def read(method, resource, **kwargs):
+        variable = kwargs.get("params", {}).get("variable")
+        return readback if variable == "AAVA_CUSTOM_VARS_JSON" else {"value": variables.get(variable, "")}
     engine.ari_client = SimpleNamespace(
-        set_channel_var=AsyncMock(return_value=True),
+        set_channel_var=AsyncMock(side_effect=write),
         continue_in_dialplan=AsyncMock(return_value=True),
-        send_command=AsyncMock(return_value=readback),
+        send_command=AsyncMock(side_effect=read),
         hangup_channel=AsyncMock(return_value=True),
     )
     engine.outbound_store = SimpleNamespace(
         set_attempt_channel=AsyncMock(),
         set_lead_state=AsyncMock(),
-        get_campaign=AsyncMock(return_value={}),
+        get_campaign=AsyncMock(
+            return_value={
+                "id": "campaign-1",
+                "voicemail_drop_enabled": 1,
+                "consent_enabled": 0,
+            }
+        ),
         get_active_attempt_runtime_context=AsyncMock(return_value=None),
         finish_attempt=AsyncMock(),
     )
+    engine._outbound_attempt_meta_by_attempt_id["attempt-1"]["media_revision"] = campaign_media_revision(engine.outbound_store.get_campaign.return_value)
     return engine
 
 
@@ -64,7 +79,7 @@ def test_outbound_custom_vars_serialization_is_canonical_and_bounded():
 @pytest.mark.asyncio
 async def test_confirmation_accepts_matching_readback_after_write_failure():
     engine = _engine(readback={"value": '{"task":"call"}'})
-    engine.ari_client.set_channel_var.return_value = False
+    engine.ari_client.set_channel_var.side_effect = lambda *_args: False
 
     confirmed = await engine._set_and_confirm_outbound_custom_vars(
         "channel-1", '{"task":"call"}'
@@ -128,10 +143,21 @@ async def test_other_safety_write_failure_cannot_skip_custom_vars_confirmation()
     custom_vars = {"task": "confirm appointment"}
     expected = Engine._serialize_outbound_custom_vars(custom_vars)
     engine = _engine(readback={"value": expected}, custom_vars=custom_vars)
-    engine.ari_client.set_channel_var.side_effect = [
-        True,
-        RuntimeError("correlation write unavailable"),
-    ]
+    engine._outbound_attempt_meta_by_attempt_id["attempt-1"]["lead_name"] = "Alice"
+
+    default_write = engine.ari_client.set_channel_var.side_effect
+    default_read = engine.ari_client.send_command.side_effect
+    async def write_side_effect(channel_id, variable, value):
+        if variable == "AAVA_LEAD_NAME":
+            raise RuntimeError("optional write unavailable")
+        return await default_write(channel_id, variable, value)
+
+    engine.ari_client.set_channel_var.side_effect = write_side_effect
+    async def read(method, resource, **kwargs):
+        if kwargs.get("params", {}).get("variable") == "AAVA_LEAD_NAME":
+            return {"status": 500}
+        return await default_read(method, resource, **kwargs)
+    engine.ari_client.send_command.side_effect = read
 
     await engine._handle_outbound_answered(
         "channel-1",
@@ -139,13 +165,66 @@ async def test_other_safety_write_failure_cannot_skip_custom_vars_confirmation()
         ["outbound", "attempt-1"],
     )
 
-    engine.ari_client.send_command.assert_awaited_once()
     assert engine.ari_client.set_channel_var.await_args_list[0].args == (
         "channel-1",
         "AAVA_CUSTOM_VARS_JSON",
         expected,
     )
     engine.ari_client.continue_in_dialplan.assert_awaited_once()
+
+    # Required correlation write failures still run after custom_vars confirmation
+    # and now fail closed when reconciliation cannot confirm channel state.
+    engine2 = _engine(readback={"value": expected}, custom_vars=custom_vars)
+
+    async def required_write_fail(channel_id, variable, value):
+        if variable == "AAVA_OUTBOUND":
+            raise RuntimeError("correlation write unavailable")
+        return True
+
+    engine2.ari_client.set_channel_var.side_effect = required_write_fail
+    engine2.ari_client.send_command.side_effect = [
+        {"value": expected},  # AAVA_CUSTOM_VARS_JSON confirmation
+        {"status": 500},  # AAVA_OUTBOUND reconciliation read-back remains indeterminate
+    ]
+
+    await engine2._handle_outbound_answered(
+        "channel-1",
+        {"id": "channel-1"},
+        ["outbound", "attempt-1"],
+    )
+
+    assert engine2.ari_client.set_channel_var.await_args_list[0].args == (
+        "channel-1",
+        "AAVA_CUSTOM_VARS_JSON",
+        expected,
+    )
+    engine2.ari_client.send_command.assert_any_await(
+        "GET", "channels/channel-1/variable",
+        params={"variable": "AAVA_CUSTOM_VARS_JSON"}, tolerate_statuses=[404],
+    )
+    engine2.ari_client.send_command.assert_any_await(
+        "GET", "channels/channel-1/variable",
+        params={"variable": "AAVA_OUTBOUND"}, tolerate_statuses=[404],
+    )
+    engine2.ari_client.continue_in_dialplan.assert_not_awaited()
+    engine2.ari_client.hangup_channel.assert_awaited_once_with("channel-1")
+
+    # A failed HTTP response can still reconcile to the required channel state.
+    engine3 = _engine(readback={"value": expected}, custom_vars=custom_vars)
+    confirmed_write = engine3.ari_client.set_channel_var.side_effect
+    async def response_lost(channel, variable, value):
+        result = await confirmed_write(channel, variable, value)
+        if variable == "AAVA_OUTBOUND":
+            raise RuntimeError("response lost after remote write")
+        return result
+    engine3.ari_client.set_channel_var.side_effect = response_lost
+    await engine3._handle_outbound_answered("channel-1", {"id": "channel-1"}, ["outbound", "attempt-1"])
+    engine3.ari_client.send_command.assert_any_await(
+        "GET", "channels/channel-1/variable",
+        params={"variable": "AAVA_OUTBOUND"}, tolerate_statuses=[404],
+    )
+    engine3.ari_client.continue_in_dialplan.assert_awaited_once()
+    engine3.ari_client.hangup_channel.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -167,7 +246,7 @@ async def test_answered_call_recovers_custom_vars_after_in_memory_state_loss():
     engine.outbound_store.get_active_attempt_runtime_context.assert_awaited_once_with(
         "attempt-1"
     )
-    engine.ari_client.send_command.assert_awaited_once()
+    assert sum(c.kwargs.get("params", {}).get("variable") == "AAVA_CUSTOM_VARS_JSON" for c in engine.ari_client.send_command.await_args_list) == 1
     engine.ari_client.continue_in_dialplan.assert_awaited_once()
     assert engine._outbound_attempt_meta_by_attempt_id["attempt-1"][
         "channel_id"
@@ -272,7 +351,7 @@ async def test_outbound_answered_does_not_probe_when_custom_vars_are_empty():
         ["outbound", "attempt-1"],
     )
 
-    engine.ari_client.send_command.assert_not_awaited()
+    assert not any(c.kwargs.get("params", {}).get("variable") == "AAVA_CUSTOM_VARS_JSON" for c in engine.ari_client.send_command.await_args_list)
     engine.ari_client.continue_in_dialplan.assert_awaited_once()
 
 
@@ -421,11 +500,11 @@ async def test_oversized_custom_vars_fail_before_ari_originate():
     engine._outbound_build_amd_opts = Mock(return_value="")
     engine.ari_client = SimpleNamespace(originate_channel=AsyncMock())
     engine.outbound_store = SimpleNamespace(
-        finish_attempt=AsyncMock(),
-        set_lead_state=AsyncMock(),
+        release_leased_lead=AsyncMock(return_value=True),
     )
     lead = {
         "id": "lead-1",
+        "lease_token": "fixture-lease",
         "phone_number": "+15551234567",
         "custom_vars": {
             "payload": "x" * OUTBOUND_CUSTOM_VARS_MAX_SERIALIZED_BYTES
@@ -440,10 +519,8 @@ async def test_oversized_custom_vars_fail_before_ari_originate():
     await engine._outbound_originate_attempt(campaign, lead, "attempt-1")
 
     engine.ari_client.originate_channel.assert_not_awaited()
-    engine.outbound_store.finish_attempt.assert_awaited_once()
-    engine.outbound_store.set_lead_state.assert_awaited_once_with(
-        "lead-1",
-        state="failed",
-        last_outcome="error",
+    engine.outbound_store.release_leased_lead.assert_awaited_once_with(
+        "lead-1", attempt_id="attempt-1", expected_lease_token="fixture-lease",
+        permanent_error=True, reason="Outbound preparation failed",
     )
     assert "attempt-1" not in engine._outbound_attempt_meta_by_attempt_id

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import hashlib
 import io
 import json
 import logging
@@ -29,12 +30,19 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import structlog
 
-from .outbound_config import validate_voicemail_recording
+from .outbound_config import validate_voicemail_recording, validate_outbound_recordings, campaign_media_revision
+from .outbound_schedule import outbound_campaign_in_window
 
 logger = structlog.get_logger(__name__)
+
+_LEGACY_AVA_MEDIA_FILENAME = re.compile(
+    r"^[A-Za-z0-9_.-]+\.ulaw$", re.IGNORECASE
+)
+_LEGACY_AVA_MEDIA_SIGNATURE = re.compile(r"^[0-9a-f]{64}$")
 
 try:
     from zoneinfo import ZoneInfo
@@ -65,6 +73,130 @@ def outbound_flag_enabled(value: Any, *, default: bool) -> bool:
         return bool(int(value))
     except (TypeError, ValueError):
         return default
+
+
+def _is_legacy_ava_http_media_uri(value: Any) -> bool:
+    """Identify the pre-release signed URL that lacks a content revision."""
+    uri = _as_str(value).strip()
+    if not uri.startswith(("sound:http://", "sound:https://")):
+        return False
+    try:
+        parsed = urlsplit(uri[6:])
+    except ValueError:
+        return False
+    if os.getenv("AAVA_REMOTE_MEDIA_MODE", "").strip().lower() != "http":
+        return False
+    configured_base = os.getenv("AAVA_PBX_MEDIA_BASE_URL", "").strip()
+    if not configured_base:
+        return False
+    try:
+        configured = urlsplit(configured_base)
+        configured_port = configured.port or (
+            443 if configured.scheme.lower() == "https" else 80
+        )
+        parsed_port = parsed.port or (
+            443 if parsed.scheme.lower() == "https" else 80
+        )
+    except ValueError:
+        return False
+    if (
+        parsed.scheme.lower() not in {"http", "https"}
+        or configured.scheme.lower() not in {"http", "https"}
+        or parsed.username
+        or parsed.password
+        or parsed.fragment
+        or configured.username
+        or configured.password
+        or configured.query
+        or configured.fragment
+        or configured.scheme.lower() != parsed.scheme.lower()
+        or (configured.hostname or "").lower() != (parsed.hostname or "").lower()
+        or configured_port != parsed_port
+    ):
+        return False
+
+    # Supported endpoint changes require campaigns to be paused and their media
+    # reselected. Only classify legacy URLs on the current configured origin.
+    prefixes = sorted(
+        {configured.path.rstrip("/") + "/", "/api/pbx-media/"},
+        key=len,
+        reverse=True,
+    )
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    for prefix in prefixes:
+        if not parsed.path.startswith(prefix):
+            continue
+        suffix = parsed.path[len(prefix) :]
+        segments = suffix.split("/") if suffix else []
+        name = unquote(segments[0]) if len(segments) == 1 else ""
+        if (
+            len(segments) == 1
+            and bool(_LEGACY_AVA_MEDIA_FILENAME.fullmatch(name))
+            and Path(name).name == name
+            and ".." not in name
+            and set(query) == {"signature"}
+            and len(query["signature"]) == 1
+            and bool(_LEGACY_AVA_MEDIA_SIGNATURE.fullmatch(query["signature"][0]))
+        ):
+            return True
+    return False
+
+
+def _campaign_uses_legacy_ava_http_media(campaign: Dict[str, Any]) -> bool:
+    return (
+        outbound_flag_enabled(campaign.get("voicemail_drop_enabled"), default=True)
+        and _is_legacy_ava_http_media_uri(campaign.get("voicemail_drop_media_uri"))
+    ) or (
+        outbound_flag_enabled(campaign.get("consent_enabled"), default=False)
+        and _is_legacy_ava_http_media_uri(campaign.get("consent_media_uri"))
+    )
+
+
+def _utc_not_before(left, right) -> bool:
+    """Compare legacy instants exactly; malformed custody remains blocked."""
+    try:
+        values = [datetime.fromisoformat(str(v).replace("Z", "+00:00")) for v in (left, right)]
+        values = [v if v.tzinfo is not None else v.replace(tzinfo=timezone.utc) for v in values]
+        return values[0] >= values[1]
+    except (TypeError, ValueError, OverflowError):
+        return True
+
+
+def lead_call_revision(lead: Dict[str, Any]) -> str:
+    """Content identity independent of clocks and the lease ownership token."""
+    values = {key: lead.get(key) for key in (
+        "phone_number", "name", "context_override", "agent_routing_method",
+        "lead_timezone", "caller_id_override",
+    )}
+    values["custom_vars"] = (
+        lead.get("custom_vars") if "custom_vars" in lead
+        else _safe_json_loads(str(lead.get("custom_vars_json") or "{}"))
+    )
+    return hashlib.sha256(json.dumps(values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _campaign_start_snapshot(campaign: Dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        _as_str(campaign.get("status")).strip().lower(),
+        _as_str(campaign.get("updated_at_utc")).strip(),
+        _as_str(campaign.get("default_context")).strip(),
+        _as_str(campaign.get("agent_routing_method")).strip(),
+        outbound_flag_enabled(campaign.get("voicemail_drop_enabled"), default=True),
+        _as_str(campaign.get("voicemail_drop_media_uri")).strip(),
+        outbound_flag_enabled(campaign.get("consent_enabled"), default=False),
+        _as_str(campaign.get("consent_media_uri")).strip(),
+        _as_int(campaign.get("consent_timeout_seconds"), 5),
+        _as_str(campaign.get("timezone")).strip(),
+        _as_str(campaign.get("run_start_at_utc")).strip(),
+        _as_str(campaign.get("run_end_at_utc")).strip(),
+        _as_str(campaign.get("daily_window_start_local")).strip(),
+        _as_str(campaign.get("daily_window_end_local")).strip(),
+        max(1, min(5, _as_int(campaign.get("max_concurrent"), 1))),
+        max(
+            0,
+            _as_int(campaign.get("min_interval_seconds_between_calls"), 5),
+        ),
+    )
 
 
 def _normalize_agent_routing_method(value: Any, default: str = "ai_agent") -> str:
@@ -228,6 +360,7 @@ class OutboundStore:
             last_outcome TEXT,
             last_attempt_at_utc TEXT,
             leased_until_utc TEXT,
+            lease_token TEXT,
             created_at_utc TEXT NOT NULL,
             updated_at_utc TEXT NOT NULL,
             UNIQUE(campaign_id, phone_number)
@@ -241,6 +374,8 @@ class OutboundStore:
             campaign_id TEXT NOT NULL,
             lead_id TEXT NOT NULL,
             started_at_utc TEXT NOT NULL,
+            lease_token TEXT,
+            dialing_started_at_utc TEXT,
             ended_at_utc TEXT,
             duration_seconds INTEGER,
             ari_channel_id TEXT,
@@ -250,6 +385,9 @@ class OutboundStore:
             consent_dtmf TEXT,
             consent_result TEXT,
             context TEXT,
+            routing_method TEXT,
+            media_revision TEXT,
+            lead_revision TEXT,
             provider TEXT,
             call_history_call_id TEXT,
             error_message TEXT
@@ -278,10 +416,29 @@ class OutboundStore:
             with self._lock:
                 conn = self._get_connection()
                 try:
+                    conn.execute("BEGIN IMMEDIATE")
                     cur = conn.cursor()
                     for stmt in self._CREATE_TABLES_SQL:
                         cur.execute(stmt)
                     self._ensure_schema_sync(conn)
+                    lead_columns = {
+                        str(row[1])
+                        for row in cur.execute(
+                            "PRAGMA table_info(outbound_leads)"
+                        ).fetchall()
+                    }
+                    if "lease_token" not in lead_columns:
+                        raise RuntimeError(
+                            "Required outbound_leads.lease_token migration did not apply"
+                        )
+                    attempt_columns = {
+                        str(row[1])
+                        for row in cur.execute(
+                            "PRAGMA table_info(outbound_attempts)"
+                        ).fetchall()
+                    }
+                    if not {"lease_token", "dialing_started_at_utc"} <= attempt_columns:
+                        raise RuntimeError("Required outbound_attempts ownership migration did not apply")
                     conn.commit()
                     self._initialized = True
                     logger.info("Outbound dialer tables initialized", db_path=self._db_path)
@@ -293,63 +450,72 @@ class OutboundStore:
 
     def _ensure_schema_sync(self, conn: sqlite3.Connection) -> None:
         """
-        Best-effort schema migrations for existing installs.
+        Serialized schema migrations for existing installs.
 
         SQLite has limited ALTER TABLE support; we add new columns when missing.
         """
-        try:
-            cur = conn.cursor()
+        cur = conn.cursor()
 
-            def _cols(table: str) -> set[str]:
-                rows = cur.execute(f"PRAGMA table_info({table})").fetchall()
-                return {str(r[1]) for r in rows}  # (cid, name, type, notnull, dflt_value, pk)
+        def _cols(table: str) -> set[str]:
+            rows = cur.execute(f"PRAGMA table_info({table})").fetchall()
+            return {str(r[1]) for r in rows}  # (cid, name, type, notnull, dflt_value, pk)
 
-            # outbound_campaigns
-            ccols = _cols("outbound_campaigns")
-            if "voicemail_drop_enabled" not in ccols:
-                cur.execute("ALTER TABLE outbound_campaigns ADD COLUMN voicemail_drop_enabled INTEGER NOT NULL DEFAULT 1")
-            if "consent_enabled" not in ccols:
-                cur.execute("ALTER TABLE outbound_campaigns ADD COLUMN consent_enabled INTEGER NOT NULL DEFAULT 0")
-            if "consent_media_uri" not in ccols:
-                cur.execute("ALTER TABLE outbound_campaigns ADD COLUMN consent_media_uri TEXT")
-            if "consent_timeout_seconds" not in ccols:
-                cur.execute("ALTER TABLE outbound_campaigns ADD COLUMN consent_timeout_seconds INTEGER NOT NULL DEFAULT 5")
-            if "agent_routing_method" not in ccols:
-                # Rows that predate AI_AGENT were authored as AI_CONTEXT selectors.
-                cur.execute(
-                    "ALTER TABLE outbound_campaigns ADD COLUMN agent_routing_method "
-                    "TEXT NOT NULL DEFAULT 'ai_context'"
-                )
+        # outbound_campaigns
+        ccols = _cols("outbound_campaigns")
+        if "voicemail_drop_enabled" not in ccols:
+            cur.execute("ALTER TABLE outbound_campaigns ADD COLUMN voicemail_drop_enabled INTEGER NOT NULL DEFAULT 1")
+        if "consent_enabled" not in ccols:
+            cur.execute("ALTER TABLE outbound_campaigns ADD COLUMN consent_enabled INTEGER NOT NULL DEFAULT 0")
+        if "consent_media_uri" not in ccols:
+            cur.execute("ALTER TABLE outbound_campaigns ADD COLUMN consent_media_uri TEXT")
+        if "consent_timeout_seconds" not in ccols:
+            cur.execute("ALTER TABLE outbound_campaigns ADD COLUMN consent_timeout_seconds INTEGER NOT NULL DEFAULT 5")
+        if "agent_routing_method" not in ccols:
+            # Rows that predate AI_AGENT were authored as AI_CONTEXT selectors.
+            cur.execute(
+                "ALTER TABLE outbound_campaigns ADD COLUMN agent_routing_method "
+                "TEXT NOT NULL DEFAULT 'ai_context'"
+            )
 
-            # outbound_leads
-            lcols = _cols("outbound_leads")
-            if "name" not in lcols:
-                cur.execute("ALTER TABLE outbound_leads ADD COLUMN name TEXT")
-            if "agent_routing_method" not in lcols:
-                cur.execute(
-                    "ALTER TABLE outbound_leads ADD COLUMN agent_routing_method "
-                    "TEXT NOT NULL DEFAULT 'ai_context'"
-                )
+        # outbound_leads
+        lcols = _cols("outbound_leads")
+        if "name" not in lcols:
+            cur.execute("ALTER TABLE outbound_leads ADD COLUMN name TEXT")
+        if "agent_routing_method" not in lcols:
+            cur.execute(
+                "ALTER TABLE outbound_leads ADD COLUMN agent_routing_method "
+                "TEXT NOT NULL DEFAULT 'ai_context'"
+            )
+        if "lease_token" not in lcols:
+            cur.execute("ALTER TABLE outbound_leads ADD COLUMN lease_token TEXT")
 
-            # outbound_attempts
-            acols = _cols("outbound_attempts")
-            if "duration_seconds" not in acols:
-                cur.execute("ALTER TABLE outbound_attempts ADD COLUMN duration_seconds INTEGER")
-            if "consent_dtmf" not in acols:
-                cur.execute("ALTER TABLE outbound_attempts ADD COLUMN consent_dtmf TEXT")
-            if "consent_result" not in acols:
-                cur.execute("ALTER TABLE outbound_attempts ADD COLUMN consent_result TEXT")
-            if "context" not in acols:
-                cur.execute("ALTER TABLE outbound_attempts ADD COLUMN context TEXT")
-            if "provider" not in acols:
-                cur.execute("ALTER TABLE outbound_attempts ADD COLUMN provider TEXT")
-        except Exception:
-            # Never fail startup due to a best-effort migration.
-            logger.debug("Outbound schema migration failed (non-fatal)", exc_info=True)
+        # outbound_attempts
+        acols = _cols("outbound_attempts")
+        if "lease_token" not in acols:
+            cur.execute("ALTER TABLE outbound_attempts ADD COLUMN lease_token TEXT")
+        if "dialing_started_at_utc" not in acols:
+            cur.execute("ALTER TABLE outbound_attempts ADD COLUMN dialing_started_at_utc TEXT")
+        if "duration_seconds" not in acols:
+            cur.execute("ALTER TABLE outbound_attempts ADD COLUMN duration_seconds INTEGER")
+        if "consent_dtmf" not in acols:
+            cur.execute("ALTER TABLE outbound_attempts ADD COLUMN consent_dtmf TEXT")
+        if "consent_result" not in acols:
+            cur.execute("ALTER TABLE outbound_attempts ADD COLUMN consent_result TEXT")
+        if "context" not in acols:
+            cur.execute("ALTER TABLE outbound_attempts ADD COLUMN context TEXT")
+        if "routing_method" not in acols:
+            cur.execute("ALTER TABLE outbound_attempts ADD COLUMN routing_method TEXT")
+        if "lead_revision" not in acols:
+            cur.execute("ALTER TABLE outbound_attempts ADD COLUMN lead_revision TEXT")
+        if "media_revision" not in acols:
+            cur.execute("ALTER TABLE outbound_attempts ADD COLUMN media_revision TEXT")
+        if "provider" not in acols:
+            cur.execute("ALTER TABLE outbound_attempts ADD COLUMN provider TEXT")
 
     def _get_connection(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._db_path, timeout=30.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
+        conn.create_function("utc_not_before", 2, _utc_not_before, deterministic=True)
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA synchronous=NORMAL;")
         conn.execute("PRAGMA busy_timeout=30000;")
@@ -497,9 +663,73 @@ class OutboundStore:
         return await self._run(_sync)
 
     async def list_running_campaigns(self) -> List[Dict[str, Any]]:
-        """Return campaigns with status=running (lightweight filter for scheduler)."""
-        campaigns = await self.list_campaigns(include_archived=False)
-        return [c for c in campaigns if (str(c.get("status") or "").lower() == "running")]
+        """Return runnable campaigns, pausing obsolete signed media before leasing."""
+        if not self._enabled:
+            return []
+
+        def _sync():
+            now = _utcnow_iso()
+            paused_ids: List[str] = []
+            runnable: List[Dict[str, Any]] = []
+
+            def _decode(rows: List[sqlite3.Row]) -> List[Dict[str, Any]]:
+                decoded: List[Dict[str, Any]] = []
+                for row in rows:
+                    campaign = dict(row)
+                    campaign["amd_options"] = _safe_json_loads(
+                        str(campaign.get("amd_options_json") or "{}")
+                    )
+                    campaign.pop("amd_options_json", None)
+                    decoded.append(campaign)
+                return decoded
+
+            with self._lock:
+                conn = self._get_connection()
+                try:
+                    rows = conn.execute(
+                        "SELECT * FROM outbound_campaigns "
+                        "WHERE LOWER(status) = 'running' "
+                        "ORDER BY created_at_utc DESC"
+                    ).fetchall()
+                    if not any(
+                        _campaign_uses_legacy_ava_http_media(dict(row))
+                        for row in rows
+                    ):
+                        return _decode(rows)
+
+                    conn.execute("BEGIN IMMEDIATE")
+                    rows = conn.execute(
+                        "SELECT * FROM outbound_campaigns "
+                        "WHERE LOWER(status) = 'running' "
+                        "ORDER BY created_at_utc DESC"
+                    ).fetchall()
+                    for row in rows:
+                        campaign = dict(row)
+                        if _campaign_uses_legacy_ava_http_media(campaign):
+                            campaign_id = str(campaign.get("id") or "")
+                            conn.execute(
+                                "UPDATE outbound_campaigns "
+                                "SET status = 'paused', updated_at_utc = ? "
+                                "WHERE id = ? AND LOWER(status) = 'running'",
+                                (now, campaign_id),
+                            )
+                            paused_ids.append(campaign_id)
+                            continue
+                        runnable.extend(_decode([row]))
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+                finally:
+                    conn.close()
+            if paused_ids:
+                logger.warning(
+                    "Paused running campaigns with obsolete Ava media URLs",
+                    campaign_ids=paused_ids,
+                )
+            return runnable
+
+        return await self._run(_sync)
 
     async def update_campaign(
         self, campaign_id: str, payload: Dict[str, Any], *,
@@ -574,7 +804,9 @@ class OutboundStore:
                         validate_retained_media(current)
                     merged = {**dict(current), **updates}
                     if str(current["status"]).lower() == "running":
-                        validate_voicemail_recording(merged)
+                        validate_outbound_recordings(merged)
+                        if campaign_media_revision(dict(current)) != campaign_media_revision(merged):
+                            updates["status"] = "paused"  # New enabled media requires a new Start qualification.
                     if (
                         "default_context" in updates
                         and "agent_routing_method" not in updates
@@ -601,7 +833,19 @@ class OutboundStore:
 
         return await self._run(_sync)
 
-    async def set_campaign_status(self, campaign_id: str, status: str, *, cancel_pending: bool = False) -> Dict[str, Any]:
+    async def set_campaign_status(
+        self,
+        campaign_id: str,
+        status: str,
+        *,
+        cancel_pending: bool = False,
+        expected_start_media: Optional[Dict[str, Any]] = None,
+        require_pending_leads: bool = False,
+        pretransaction_guard: Optional[Callable[[], Optional[Callable[[], None]]]] = None,
+        precommit_guard: Optional[
+            Callable[[], Optional[Callable[[], None]]]
+        ] = None,
+    ) -> Dict[str, Any]:
         if not self._enabled:
             raise RuntimeError("OutboundStore disabled")
 
@@ -610,37 +854,92 @@ class OutboundStore:
             raise ValueError("invalid status")
 
         def _sync():
-            now = _utcnow_iso()
-            with self._lock:
-                conn = self._get_connection()
-                try:
-                    conn.execute("BEGIN IMMEDIATE")
-                    current = conn.execute(
-                        "SELECT * FROM outbound_campaigns WHERE id=?", (campaign_id,)
-                    ).fetchone()
-                    if current is None:
-                        raise KeyError("campaign not found")
-                    if status == "running":
-                        validate_voicemail_recording(dict(current))
-                    cur = conn.execute(
-                        "UPDATE outbound_campaigns SET status = ?, updated_at_utc = ? WHERE id = ?",
-                        (status, now, campaign_id),
-                    )
-                    if cur.rowcount == 0:
-                        raise KeyError("campaign not found")
-                    if status == "stopped" and cancel_pending:
-                        conn.execute(
-                            """
-                            UPDATE outbound_leads
-                            SET state = 'canceled', updated_at_utc = ?
-                            WHERE campaign_id = ? AND state = 'pending'
-                            """,
-                            (now, campaign_id),
+            release_pretransaction = pretransaction_guard() if pretransaction_guard else None
+            try:
+                with self._lock:
+                    conn = self._get_connection()
+                    postcommit_cleanup: Optional[Callable[[], None]] = None
+                    try:
+                        conn.execute("BEGIN IMMEDIATE")
+                        now = _utcnow_iso()
+                        current = conn.execute(
+                            "SELECT * FROM outbound_campaigns WHERE id=?", (campaign_id,)
+                        ).fetchone()
+                        if current is None:
+                            raise KeyError("campaign not found")
+                        if status == "running":
+                            current_campaign = dict(current)
+                            if (
+                                expected_start_media is not None
+                                and _campaign_start_snapshot(current_campaign)
+                                != _campaign_start_snapshot(expected_start_media)
+                            ):
+                                raise ValueError("campaign changed during start verification")
+                            # Recover only expired leases with no attempt in this
+                            # generation and no live/uncertain older attempt.
+                            conn.execute(
+                                """
+                                UPDATE outbound_leads
+                                SET state='pending', leased_until_utc=NULL,
+                                    lease_token=NULL, updated_at_utc=?
+                                WHERE campaign_id=? AND state='leased'
+                                  AND leased_until_utc IS NOT NULL
+                                  AND leased_until_utc<=?
+                                  AND NOT EXISTS (
+                                    SELECT 1 FROM outbound_attempts a
+                                    WHERE a.lead_id=outbound_leads.id AND (
+                                        a.ended_at_utc IS NULL
+                                        OR a.lease_token=outbound_leads.lease_token
+                                        OR ((length(COALESCE(a.lease_token,''))!=32 OR a.lease_token GLOB '*[^0-9a-f]*'
+                                                 OR length(COALESCE(outbound_leads.lease_token,''))!=32
+                                                 OR outbound_leads.lease_token GLOB '*[^0-9a-f]*')
+                                             AND utc_not_before(a.started_at_utc,outbound_leads.updated_at_utc))
+                                    )
+                                  )
+                                """,
+                                (now, campaign_id, now),
+                            )
+                            if require_pending_leads:
+                                pending = conn.execute(
+                                    """
+                                    SELECT COUNT(*) AS count
+                                    FROM outbound_leads
+                                    WHERE campaign_id = ? AND state = 'pending'
+                                    """,
+                                    (campaign_id,),
+                                ).fetchone()
+                                if pending is None or int(pending["count"] or 0) <= 0:
+                                    raise ValueError("no pending leads to dial")
+                            validate_outbound_recordings(current_campaign)
+                            if precommit_guard is not None:
+                                postcommit_cleanup = precommit_guard()
+                        cur = conn.execute(
+                            "UPDATE outbound_campaigns SET status = ?, updated_at_utc = ? WHERE id = ?",
+                            (status, now, campaign_id),
                         )
-                    conn.commit()
-                finally:
-                    conn.close()
-            return self.get_campaign_sync(campaign_id)
+                        if cur.rowcount == 0:
+                            raise KeyError("campaign not found")
+                        if status == "stopped" and cancel_pending:
+                            conn.execute(
+                                """
+                                UPDATE outbound_leads
+                                SET state = 'canceled', leased_until_utc = NULL,
+                                    lease_token = NULL, updated_at_utc = ?
+                                WHERE campaign_id = ? AND state IN ('pending', 'leased')
+                                """,
+                                (now, campaign_id),
+                            )
+                        conn.commit()
+                    finally:
+                        try:
+                            conn.close()
+                        finally:
+                            if postcommit_cleanup is not None:
+                                postcommit_cleanup()
+                return self.get_campaign_sync(campaign_id)
+            finally:
+                if release_pretransaction is not None:
+                    release_pretransaction()
 
         return await self._run(_sync)
 
@@ -717,29 +1016,43 @@ class OutboundStore:
                     conn.execute("BEGIN IMMEDIATE")
                     terminal_leads = conn.execute(
                         """
-                        SELECT l.id AS lead_id, a.id AS attempt_id, a.outcome
+                        SELECT l.id AS lead_id, l.state AS lead_state, a.id AS attempt_id,
+                               a.outcome, a.lease_token, a.dialing_started_at_utc
                         FROM outbound_leads l JOIN outbound_attempts a ON a.lead_id=l.id
-                        WHERE l.state IN ('dialing','amd_pending','in_progress')
-                          AND l.leased_until_utc IS NULL
-                          AND a.ended_at_utc IS NOT NULL
-                          AND (l.last_attempt_at_utc=a.started_at_utc
-                               OR (l.state IN ('amd_pending','in_progress')
-                                   AND l.updated_at_utc<=a.ended_at_utc
-                                   AND (l.last_attempt_at_utc IS NULL OR l.last_attempt_at_utc<=a.ended_at_utc)))
-                          AND a.outcome IN ('voicemail_dropped','machine_detected','error','no_answer','busy','congestion','chanunavail','canceled')
+                        WHERE a.ended_at_utc IS NOT NULL AND (
+                            (l.state IN ('dialing','amd_pending','in_progress')
+                             AND l.leased_until_utc IS NULL
+                             AND (l.last_attempt_at_utc=a.started_at_utc
+                                  OR (l.state IN ('amd_pending','in_progress')
+                                      AND l.updated_at_utc<=a.ended_at_utc
+                                      AND (l.last_attempt_at_utc IS NULL OR l.last_attempt_at_utc<=a.ended_at_utc))))
+                            OR (l.state='leased' AND l.leased_until_utc<=?
+                                AND l.lease_token=a.lease_token AND length(l.lease_token)=32
+                                AND a.dialing_started_at_utc IS NULL)
+                          )
+                          AND a.outcome IN ('voicemail_dropped','machine_detected','error','no_answer','busy','congestion','chanunavail','canceled','consent_denied','consent_timeout')
                           AND a.rowid = (
                               SELECT latest.rowid FROM outbound_attempts latest
                               WHERE latest.lead_id=l.id
-                              ORDER BY latest.started_at_utc DESC, latest.rowid DESC LIMIT 1
+                              ORDER BY latest.rowid DESC LIMIT 1
                           )
-                        """
+                        """,
+                        (now,),
                     ).fetchall()
                     for terminal in terminal_leads:
                         if terminal["attempt_id"] in excluded:
                             continue
-                        state = "completed" if terminal["outcome"] in ("voicemail_dropped", "machine_detected") else "failed"
+                        state = (
+                            "completed" if terminal["outcome"] in ("voicemail_dropped", "machine_detected")
+                            else "canceled" if terminal["outcome"] in ("consent_denied", "consent_timeout")
+                            or (terminal["outcome"] == "canceled"
+                                and terminal["lead_state"] == "leased"
+                                and terminal["lease_token"]
+                                and terminal["dialing_started_at_utc"] is None)
+                            else "failed"
+                        )
                         cur = conn.execute(
-                            "UPDATE outbound_leads SET state=?, last_outcome=?, leased_until_utc=NULL, updated_at_utc=? WHERE id=?",
+                            "UPDATE outbound_leads SET state=?, last_outcome=?, leased_until_utc=NULL, lease_token=NULL, updated_at_utc=? WHERE id=?",
                             (state, terminal["outcome"], now, terminal["lead_id"]),
                         )
                         leads_failed += int(cur.rowcount or 0) if state == "failed" else 0
@@ -784,15 +1097,20 @@ class OutboundStore:
                             SET state='failed',
                                 last_outcome=COALESCE(last_outcome, 'error'),
                                 leased_until_utc=NULL,
+                                lease_token=NULL,
                                 updated_at_utc=?
                             WHERE id = ?
                               AND state IN ('dialing','leased','amd_pending','in_progress')
                               AND EXISTS (
                                 SELECT 1 FROM outbound_attempts a
                                 WHERE a.id=? AND a.lead_id=outbound_leads.id
-                                  AND a.rowid=(SELECT rowid FROM outbound_attempts WHERE lead_id=outbound_leads.id ORDER BY started_at_utc DESC,rowid DESC LIMIT 1)
+                                  AND a.rowid=(SELECT rowid FROM outbound_attempts WHERE lead_id=outbound_leads.id ORDER BY rowid DESC LIMIT 1)
                                   AND (
-                                    (outbound_leads.state='leased' AND outbound_leads.updated_at_utc<=a.started_at_utc)
+                                    (outbound_leads.state='leased' AND (
+                                        (a.lease_token IS NOT NULL AND a.lease_token=outbound_leads.lease_token)
+                                        OR (a.lease_token IS NULL AND outbound_leads.lease_token IS NULL
+                                            AND outbound_leads.updated_at_utc<=a.started_at_utc)
+                                    ))
                                     OR (outbound_leads.leased_until_utc IS NULL AND
                                         (outbound_leads.last_attempt_at_utc=a.started_at_utc
                                          OR (outbound_leads.state IN ('amd_pending','in_progress')
@@ -829,15 +1147,13 @@ class OutboundStore:
 
         Notes:
         - This avoids reliance on SQLite RETURNING to be compatible with older distros.
-        - Leases expire via leased_until_utc; expired leased leads are eligible again.
+        - Expired leases are eligible only without an attempt in their generation
+          and without an unfinished or newer attempt, as in Admin Start recovery.
         """
         if not self._enabled:
             return []
 
         def _sync():
-            now_dt = datetime.now(timezone.utc)
-            now = now_dt.isoformat()
-            lease_until = (now_dt + timedelta(seconds=max(1, int(lease_seconds or 60)))).isoformat()
             batch = max(0, min(200, int(limit or 0)))
             if batch <= 0:
                 return []
@@ -847,6 +1163,48 @@ class OutboundStore:
                 try:
                     cur = conn.cursor()
                     cur.execute("BEGIN IMMEDIATE")
+                    now_dt = datetime.now(timezone.utc)
+                    now = now_dt.isoformat()
+                    lease_until = (
+                        now_dt
+                        + timedelta(seconds=max(1, int(lease_seconds or 60)))
+                    ).isoformat()
+                    campaign_row = cur.execute(
+                        "SELECT * FROM outbound_campaigns WHERE id = ?",
+                        (campaign_id,),
+                    ).fetchone()
+                    if (
+                        campaign_row is None
+                        or str(campaign_row["status"] or "").strip().lower()
+                        != "running"
+                    ):
+                        conn.commit()
+                        return []
+                    if _campaign_uses_legacy_ava_http_media(dict(campaign_row)):
+                        cur.execute(
+                            "UPDATE outbound_campaigns "
+                            "SET status = 'paused', updated_at_utc = ? "
+                            "WHERE id = ? AND LOWER(status) = 'running'",
+                            (now, campaign_id),
+                        )
+                        conn.commit()
+                        logger.warning(
+                            "Paused campaign with obsolete Ava media URL before leasing",
+                            campaign_id=campaign_id,
+                        )
+                        return []
+                    try:
+                        validate_outbound_recordings(dict(campaign_row))
+                    except (TypeError, ValueError):
+                        cur.execute("UPDATE outbound_campaigns SET status='paused', updated_at_utc=? WHERE id=?", (now, campaign_id))
+                        conn.commit()
+                        logger.warning("Paused campaign with invalid consent/recording configuration", campaign_id=campaign_id)
+                        return []
+                    campaign_snapshot = dict(campaign_row)
+                    campaign_snapshot["amd_options"] = _safe_json_loads(
+                        str(campaign_snapshot.get("amd_options_json") or "{}")
+                    )
+                    campaign_snapshot.pop("amd_options_json", None)
                     rows = cur.execute(
                         """
                         SELECT id
@@ -854,7 +1212,21 @@ class OutboundStore:
                         WHERE campaign_id = ?
                           AND (
                             state = 'pending'
-                            OR (state = 'leased' AND leased_until_utc IS NOT NULL AND leased_until_utc < ?)
+                            OR (
+                                state = 'leased' AND leased_until_utc IS NOT NULL
+                                AND leased_until_utc <= ?
+                                AND NOT EXISTS (
+                                    SELECT 1 FROM outbound_attempts a
+                                    WHERE a.lead_id=outbound_leads.id AND (
+                                        a.ended_at_utc IS NULL
+                                        OR a.lease_token=outbound_leads.lease_token
+                                        OR ((length(COALESCE(a.lease_token,''))!=32 OR a.lease_token GLOB '*[^0-9a-f]*'
+                                                 OR length(COALESCE(outbound_leads.lease_token,''))!=32
+                                                 OR outbound_leads.lease_token GLOB '*[^0-9a-f]*')
+                                             AND utc_not_before(a.started_at_utc,outbound_leads.updated_at_utc))
+                                    )
+                                )
+                            )
                           )
                         ORDER BY created_at_utc ASC
                         LIMIT ?
@@ -867,19 +1239,19 @@ class OutboundStore:
                         return []
 
                     placeholders = ",".join(["?"] * len(lead_ids))
-                    cur.execute(
-                        f"""
-                        UPDATE outbound_leads
-                        SET state = 'leased',
-                            leased_until_utc = ?,
-                            updated_at_utc = ?
-                        WHERE id IN ({placeholders})
-                        """,
-                        [lease_until, now, *lead_ids],
-                    )
-                    conn.commit()
-
-                    data_rows = conn.execute(
+                    for lead_id in lead_ids:
+                        cur.execute(
+                            """
+                            UPDATE outbound_leads
+                            SET state = 'leased',
+                                leased_until_utc = ?,
+                                lease_token = ?,
+                                updated_at_utc = ?
+                            WHERE id = ?
+                            """,
+                            (lease_until, uuid.uuid4().hex, now, lead_id),
+                        )
+                    data_rows = cur.execute(
                         f"SELECT * FROM outbound_leads WHERE id IN ({placeholders})",
                         lead_ids,
                     ).fetchall()
@@ -891,7 +1263,9 @@ class OutboundStore:
                             continue
                         d["custom_vars"] = _safe_json_loads(str(d.get("custom_vars_json") or "{}"))
                         d.pop("custom_vars_json", None)
+                        d["_campaign_snapshot"] = dict(campaign_snapshot)
                         out.append(d)
+                    conn.commit()
                     return out
                 except Exception:
                     try:
@@ -904,27 +1278,97 @@ class OutboundStore:
 
         return await self._run(_sync)
 
-    async def mark_lead_dialing(self, lead_id: str, *, attempt_id: Optional[str] = None) -> bool:
-        """Transition a lead from leased -> dialing and increment attempt_count."""
+    async def mark_lead_dialing(
+        self,
+        lead_id: str,
+        *,
+        attempt_id: Optional[str] = None,
+        expected_campaign: Optional[Dict[str, Any]] = None,
+        expected_lease_updated_at: Optional[str] = None,
+        expected_lease_token: Optional[str] = None,
+    ) -> bool:
+        """Transition a lease only while its exact campaign revision is running."""
         if not self._enabled:
             return False
 
         def _sync():
-            now = _utcnow_iso()
             with self._lock:
                 conn = self._get_connection()
                 try:
                     conn.execute("BEGIN IMMEDIATE")
+                    now_dt = datetime.now(timezone.utc)
+                    now = now_dt.isoformat()
                     generation = now
+                    lead = conn.execute(
+                        "SELECT * FROM outbound_leads WHERE id=?",
+                        (lead_id,),
+                    ).fetchone()
+                    if (
+                        lead is None
+                        or str(lead["state"] or "") != "leased"
+                        or not str(lead["leased_until_utc"] or "")
+                        or str(lead["leased_until_utc"]) <= now
+                        or (
+                            expected_lease_token is not None
+                            and str(lead["lease_token"] or "")
+                            != expected_lease_token
+                        )
+                        or (
+                            expected_lease_updated_at is not None
+                            and str(lead["updated_at_utc"] or "")
+                            != expected_lease_updated_at
+                        )
+                    ):
+                        return False
+                    campaign_id = str(lead["campaign_id"] or "")
                     if attempt_id:
+                        # Insertion order is the attempt generation order even
+                        # when a wall-clock correction moves timestamps backward.
                         attempt = conn.execute(
-                            "SELECT started_at_utc FROM outbound_attempts WHERE id=? AND lead_id=? AND ended_at_utc IS NULL "
-                            "AND rowid=(SELECT rowid FROM outbound_attempts WHERE lead_id=? ORDER BY started_at_utc DESC,rowid DESC LIMIT 1)",
+                            "SELECT started_at_utc, campaign_id, lease_token, media_revision, lead_revision FROM outbound_attempts WHERE id=? AND lead_id=? AND ended_at_utc IS NULL "
+                            "AND rowid=(SELECT rowid FROM outbound_attempts WHERE lead_id=? ORDER BY rowid DESC LIMIT 1)",
                             (attempt_id, lead_id, lead_id),
                         ).fetchone()
                         if attempt is None:
                             return False
+                        if str(attempt["campaign_id"] or "") != campaign_id:
+                            return False
+                        if attempt["lease_token"] is not None and attempt["lease_token"] != lead["lease_token"]:
+                            return False
+                        if attempt["lead_revision"] and attempt["lead_revision"] != lead_call_revision(dict(lead)):
+                            return False
                         generation = attempt["started_at_utc"]
+                    campaign = conn.execute(
+                        "SELECT * FROM outbound_campaigns WHERE id=?",
+                        (campaign_id,),
+                    ).fetchone()
+                    if (
+                        campaign is None
+                        or str(campaign["status"] or "").strip().lower()
+                        != "running"
+                        or not outbound_campaign_in_window(dict(campaign), now_dt)
+                    ):
+                        return False
+                    if attempt_id and attempt["media_revision"] and attempt["media_revision"] != campaign_media_revision(dict(campaign)):
+                        return False
+                    if expected_campaign is not None and (
+                        str(campaign["id"] or "")
+                        != str(expected_campaign.get("id") or "")
+                        or str(campaign["updated_at_utc"] or "")
+                        != str(expected_campaign.get("updated_at_utc") or "")
+                        or _campaign_start_snapshot(dict(campaign))
+                        != _campaign_start_snapshot(expected_campaign)
+                    ):
+                        return False
+                    now_dt = datetime.now(timezone.utc)
+                    now = now_dt.isoformat()
+                    if not outbound_campaign_in_window(dict(campaign), now_dt):
+                        return False
+                    # The schedule check may block; use a fresh instant for the
+                    # final lease predicate after it has returned.
+                    now = datetime.now(timezone.utc).isoformat()
+                    if _utc_not_before(now, lead["leased_until_utc"]):
+                        return False
                     cur = conn.execute(
                         """
                         UPDATE outbound_leads
@@ -932,13 +1376,171 @@ class OutboundStore:
                             attempt_count=attempt_count+1,
                             last_attempt_at_utc=?,
                             leased_until_utc=NULL,
+                            lease_token=NULL,
                             updated_at_utc=?
                         WHERE id=? AND state='leased'
+                          AND leased_until_utc IS NOT NULL
+                          AND leased_until_utc > ?
+                          AND (? IS NULL OR lease_token=?)
+                          AND (? IS NULL OR updated_at_utc=?)
                         """,
-                        (generation, now, lead_id),
+                        (
+                            generation,
+                            now,
+                            lead_id,
+                            now,
+                            expected_lease_token,
+                            expected_lease_token,
+                            expected_lease_updated_at,
+                            expected_lease_updated_at,
+                        ),
                     )
+                    if cur.rowcount > 0 and attempt_id is not None:
+                        conn.execute(
+                            "UPDATE outbound_attempts SET dialing_started_at_utc=? WHERE id=?",
+                            (now, attempt_id),
+                        )
                     conn.commit()
                     return cur.rowcount > 0
+                finally:
+                    conn.close()
+
+        return await self._run(_sync)
+
+    async def release_leased_lead(
+        self,
+        lead_id: str,
+        *,
+        expected_lease_updated_at: Optional[str] = None,
+        expected_lease_token: Optional[str] = None,
+        attempt_id: Optional[str] = None,
+        reason: str = "Origination admission changed before dialing",
+        permanent_error: bool = False,
+    ) -> bool:
+        """Release or fail one exact undialed lease without touching a successor."""
+        if not self._enabled:
+            return False
+        if expected_lease_token is None and expected_lease_updated_at is None:
+            raise ValueError("lease token or lease revision is required")
+
+        def _sync():
+            with self._lock:
+                conn = self._get_connection()
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    now = _utcnow_iso()
+                    lead = conn.execute(
+                        "SELECT state, lease_token, updated_at_utc, "
+                        "last_attempt_at_utc FROM outbound_leads WHERE id=?",
+                        (lead_id,),
+                    ).fetchone()
+                    lease_matches = bool(
+                        lead is not None
+                        and str(lead["state"] or "") == "leased"
+                        and (
+                            (expected_lease_token is not None
+                             and str(lead["lease_token"] or "") == expected_lease_token)
+                            or (not lead["lease_token"] and expected_lease_token is None)
+                        )
+                        and (
+                            expected_lease_token is not None
+                            or expected_lease_updated_at is None
+                            or str(lead["updated_at_utc"] or "")
+                            == expected_lease_updated_at
+                        )
+                    )
+                    owns_latest_attempt = attempt_id is None
+                    attempt = None
+                    if attempt_id is not None:
+                        attempt = conn.execute(
+                            "SELECT id, started_at_utc, ended_at_utc, lease_token, "
+                            "dialing_started_at_utc, ari_channel_id "
+                            "FROM outbound_attempts WHERE id=? AND lead_id=?",
+                            (attempt_id, lead_id),
+                        ).fetchone()
+                        latest = conn.execute(
+                            "SELECT id FROM outbound_attempts WHERE lead_id=? "
+                            "ORDER BY rowid DESC LIMIT 1",
+                            (lead_id,),
+                        ).fetchone()
+                        owns_latest_attempt = bool(
+                            attempt is not None
+                            and latest is not None
+                            and str(latest["id"]) == attempt_id
+                        )
+
+                    lead_state = str(lead["state"] or "") if lead is not None else ""
+                    owns_attempt_lease = bool(
+                        attempt is not None
+                        and expected_lease_token is not None
+                        and attempt["lease_token"] == expected_lease_token
+                    )
+                    entered_dialing = bool(
+                        attempt is not None
+                        and (
+                            attempt["dialing_started_at_utc"] is not None
+                            or attempt["ari_channel_id"] is not None
+                            or (
+                                not owns_attempt_lease
+                                and lead is not None
+                                and str(lead["last_attempt_at_utc"] or "")
+                                == str(attempt["started_at_utc"] or "")
+                            )
+                            or (
+                                (not owns_attempt_lease or owns_latest_attempt)
+                                and lead_state in {"dialing", "amd_pending", "in_progress"}
+                            )
+                        )
+                    )
+                    released = 0
+                    if owns_latest_attempt and lease_matches and not entered_dialing:
+                        cur = conn.execute(
+                            """
+                            UPDATE outbound_leads
+                            SET state=?, leased_until_utc=NULL,
+                                last_outcome=CASE WHEN ? THEN 'error' ELSE last_outcome END,
+                                lease_token=NULL,
+                                updated_at_utc=?
+                            WHERE id=? AND state='leased'
+                              AND (? IS NULL OR lease_token=?)
+                              AND (? IS NULL OR updated_at_utc=?)
+                            """,
+                            (
+                                'failed' if permanent_error else 'pending',
+                                permanent_error,
+                                now,
+                                lead_id,
+                                expected_lease_token,
+                                expected_lease_token,
+                                None if expected_lease_token is not None else expected_lease_updated_at,
+                                expected_lease_updated_at,
+                            ),
+                        )
+                        released = int(cur.rowcount or 0)
+                    if (
+                        attempt_id is not None
+                        and attempt is not None
+                        and attempt["ended_at_utc"] is None
+                        and not entered_dialing
+                        and (
+                            owns_attempt_lease
+                            or (
+                                owns_latest_attempt
+                                and (released > 0 or lead_state == "canceled")
+                            )
+                        )
+                    ):
+                        conn.execute(
+                            "UPDATE outbound_attempts SET ended_at_utc=?, "
+                            "outcome=?, error_message=? "
+                            "WHERE id=? AND lead_id=? AND ended_at_utc IS NULL",
+                            (now, "error" if permanent_error else "canceled", reason, attempt_id, lead_id),
+                        )
+                    conn.commit()
+                    return released > 0
+                except Exception:
+                    conn.rollback()
+                    raise
                 finally:
                     conn.close()
 
@@ -952,9 +1554,9 @@ class OutboundStore:
         last_outcome: Optional[str] = None,
         only_if_active: bool = False,
         expected_attempt_id: Optional[str] = None,
-    ) -> None:
+    ) -> bool:
         if not self._enabled:
-            return
+            return False
 
         state = (state or "").strip().lower()
         allowed = {
@@ -975,12 +1577,13 @@ class OutboundStore:
             with self._lock:
                 conn = self._get_connection()
                 try:
-                    conn.execute(
+                    cur = conn.execute(
                         """
                         UPDATE outbound_leads
                         SET state=?,
                             last_outcome=COALESCE(?, last_outcome),
                             leased_until_utc=NULL,
+                            lease_token=NULL,
                             updated_at_utc=?
                         WHERE id=?
                         """ + (" AND state IN ('dialing','amd_pending','in_progress') AND leased_until_utc IS NULL" if only_if_active else "") + (
@@ -988,7 +1591,7 @@ class OutboundStore:
                             AND EXISTS (
                                 SELECT 1 FROM outbound_attempts a
                                 WHERE a.id=? AND a.lead_id=outbound_leads.id AND a.outcome=? AND a.ended_at_utc IS NOT NULL
-                                  AND a.rowid=(SELECT rowid FROM outbound_attempts WHERE lead_id=outbound_leads.id ORDER BY started_at_utc DESC,rowid DESC LIMIT 1)
+                                  AND a.rowid=(SELECT rowid FROM outbound_attempts WHERE lead_id=outbound_leads.id ORDER BY rowid DESC LIMIT 1)
                                   AND (
                                     outbound_leads.last_attempt_at_utc=a.started_at_utc
                                     OR (outbound_leads.state IN ('amd_pending','in_progress')
@@ -1000,11 +1603,72 @@ class OutboundStore:
                         ),
                         (state, last_outcome, now, lead_id, *([expected_attempt_id, last_outcome] if expected_attempt_id is not None else [])),
                     )
+                    changed = cur.rowcount > 0
+                    if not changed and expected_attempt_id is not None:
+                        # A lost response or restart recovery may have already
+                        # committed this exact terminal result. Do not report an
+                        # unrelated generation or conflicting outcome as saved.
+                        changed = conn.execute(
+                            """SELECT 1 FROM outbound_leads l JOIN outbound_attempts a ON a.lead_id=l.id
+                               WHERE l.id=? AND l.state=? AND l.last_outcome=?
+                                 AND a.id=? AND a.outcome=? AND a.ended_at_utc IS NOT NULL
+                                 AND l.leased_until_utc IS NULL AND l.lease_token IS NULL
+                                 AND a.rowid=(SELECT rowid FROM outbound_attempts WHERE lead_id=l.id ORDER BY rowid DESC LIMIT 1)
+                                 AND (l.last_attempt_at_utc=a.started_at_utc OR a.dialing_started_at_utc IS NULL)""",
+                            (lead_id, state, last_outcome, expected_attempt_id, last_outcome),
+                        ).fetchone() is not None
                     conn.commit()
+                    return changed
                 finally:
                     conn.close()
 
-        await self._run(_sync)
+        return await self._run(_sync)
+
+    async def completion_target_disposition(self, lead_id: str, attempt_id: str) -> str:
+        """Settle a finished owner without overwriting an operator or successor."""
+        if not self._enabled:
+            return "unresolved"
+        def read():
+            with self._lock:
+                conn = self._get_connection()
+                try:
+                    row = conn.execute(
+                        """SELECT a.ended_at_utc, a.lease_token AS attempt_lease_token, l.state, l.lease_token,
+                                  (SELECT id FROM outbound_attempts WHERE lead_id=? ORDER BY rowid DESC LIMIT 1) AS latest
+                           FROM outbound_attempts a LEFT JOIN outbound_leads l ON l.id=a.lead_id
+                           WHERE a.id=? AND a.lead_id=?""",
+                        (lead_id, attempt_id, lead_id),
+                    ).fetchone()
+                    if row is None or row["ended_at_utc"] is None:
+                        return "unresolved"
+                    if row["state"] == "canceled":
+                        return "operator_canceled"
+                    if row["latest"] != attempt_id or row["state"] == "pending" or (
+                        row["state"] == "leased" and row["lease_token"]
+                        and row["lease_token"] != row["attempt_lease_token"]
+                    ):
+                        return "superseded"
+                    return "unresolved"
+                finally:
+                    conn.close()
+        return await self._run(read)
+
+    async def completion_target_deleted(self, lead_id: str, attempt_id: str) -> bool:
+        """Distinguish a deleted campaign from an unaccepted terminal write."""
+        if not self._enabled:
+            return False
+        def read():
+            with self._lock:
+                conn = self._get_connection()
+                try:
+                    return conn.execute(
+                        "SELECT NOT EXISTS(SELECT 1 FROM outbound_leads WHERE id=?) "
+                        "AND NOT EXISTS(SELECT 1 FROM outbound_attempts WHERE id=?)",
+                        (lead_id, attempt_id),
+                    ).fetchone()[0] == 1
+                finally:
+                    conn.close()
+        return await self._run(read)
 
     async def import_leads_csv(
         self,
@@ -1452,6 +2116,7 @@ class OutboundStore:
                         UPDATE outbound_leads
                         SET state='canceled',
                             leased_until_utc=NULL,
+                            lease_token=NULL,
                             updated_at_utc=?
                         WHERE id=? AND state NOT IN ('in_progress','amd_pending')
                         """,
@@ -1492,6 +2157,7 @@ class OutboundStore:
                                 last_outcome=NULL,
                                 last_attempt_at_utc=NULL,
                                 leased_until_utc=NULL,
+                                lease_token=NULL,
                                 updated_at_utc=?
                             WHERE id=?
                             """,
@@ -1505,6 +2171,7 @@ class OutboundStore:
                             SET state='pending',
                                 last_outcome=NULL,
                                 leased_until_utc=NULL,
+                                lease_token=NULL,
                                 updated_at_utc=?
                             WHERE id=?
                             """,
@@ -1628,23 +2295,108 @@ class OutboundStore:
         lead_id: str,
         *,
         context: Optional[str] = None,
+        routing_method: Optional[str] = None,
         provider: Optional[str] = None,
-    ) -> str:
+        expected_campaign: Optional[Dict[str, Any]] = None,
+        expected_lead_revision: Optional[str] = None,
+        expected_lease_updated_at: Optional[str] = None,
+        expected_lease_token: Optional[str] = None,
+    ) -> Optional[str]:
         if not self._enabled:
             raise RuntimeError("OutboundStore disabled")
 
+        if routing_method is not None and routing_method not in {"ai_agent", "ai_context"}:
+            raise ValueError("invalid attempt routing method")
+
         def _sync():
             attempt_id = str(uuid.uuid4())
-            now = _utcnow_iso()
+            guarded = bool(
+                expected_lead_revision is not None
+                or expected_campaign is not None
+                or expected_lease_updated_at is not None
+                or expected_lease_token is not None
+            )
             with self._lock:
                 conn = self._get_connection()
                 try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    now_dt = datetime.now(timezone.utc)
+                    now = now_dt.isoformat()
+                    lead = conn.execute(
+                        "SELECT * FROM outbound_leads "
+                        "WHERE id=?",
+                        (lead_id,),
+                    ).fetchone()
+                    if guarded:
+                        if (
+                            lead is None
+                            or (expected_lead_revision is not None and lead_call_revision(dict(lead)) != expected_lead_revision)
+                            or str(lead["campaign_id"] or "") != campaign_id
+                            or str(lead["state"] or "") != "leased"
+                            or not str(lead["leased_until_utc"] or "")
+                            or str(lead["leased_until_utc"]) <= now
+                            or (
+                                expected_lease_token is not None
+                                and str(lead["lease_token"] or "")
+                                != expected_lease_token
+                            )
+                            or (
+                                expected_lease_updated_at is not None
+                                and str(lead["updated_at_utc"] or "")
+                                != expected_lease_updated_at
+                            )
+                        ):
+                            conn.rollback()
+                            return None
+                        campaign = conn.execute(
+                            "SELECT * FROM outbound_campaigns WHERE id=?",
+                            (campaign_id,),
+                        ).fetchone()
+                        if (
+                            campaign is None
+                            or str(campaign["status"] or "").strip().lower()
+                            != "running"
+                            or not outbound_campaign_in_window(dict(campaign), now_dt)
+                            or (
+                                expected_campaign is not None
+                                and (
+                                    str(campaign["id"] or "")
+                                    != str(expected_campaign.get("id") or "")
+                                    or str(campaign["updated_at_utc"] or "")
+                                    != str(
+                                        expected_campaign.get("updated_at_utc") or ""
+                                    )
+                                    or _campaign_start_snapshot(dict(campaign))
+                                    != _campaign_start_snapshot(expected_campaign)
+                                )
+                            )
+                        ):
+                            conn.rollback()
+                            return None
+                    saved_routing_method = routing_method
+                    if saved_routing_method is None:
+                        # Compatibility callers resolve the pair here, once,
+                        # under the same transaction as attempt creation.
+                        route_campaign = conn.execute(
+                            "SELECT default_context, agent_routing_method FROM outbound_campaigns WHERE id=?", (campaign_id,)
+                        ).fetchone()
+                        if lead is not None and lead["context_override"] and lead["context_override"] == context:
+                            saved_routing_method = _normalize_agent_routing_method(lead["agent_routing_method"], "ai_context")
+                        elif route_campaign is not None and route_campaign["default_context"] == context:
+                            saved_routing_method = _normalize_agent_routing_method(route_campaign["agent_routing_method"], "ai_context")
+                        else:
+                            saved_routing_method = "ai_context"  # Legacy explicit context API.
                     conn.execute(
                         """
-                        INSERT INTO outbound_attempts (id, campaign_id, lead_id, started_at_utc, context, provider)
-                        VALUES (?, ?, ?, ?, ?, ?)
+                        INSERT INTO outbound_attempts (id, campaign_id, lead_id, started_at_utc, context, routing_method, provider, lease_token, media_revision, lead_revision)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (attempt_id, campaign_id, lead_id, now, context, provider),
+                        (
+                            attempt_id, campaign_id, lead_id, now, context, saved_routing_method, provider,
+                            lead["lease_token"] if lead is not None and lead["state"] == "leased" else None,
+                            campaign_media_revision(dict(conn.execute("SELECT * FROM outbound_campaigns WHERE id=?", (campaign_id,)).fetchone())),
+                            lead_call_revision(dict(lead)) if lead is not None else None,
+                        ),
                     )
                     conn.commit()
                 finally:
@@ -1672,14 +2424,21 @@ class OutboundStore:
                             a.campaign_id,
                             a.lead_id,
                             a.context,
+                            a.routing_method,
+                            a.media_revision,
+                            a.lead_revision,
                             a.provider,
                             a.ari_channel_id AS channel_id,
                             l.phone_number,
                             l.name AS lead_name,
-                            l.custom_vars_json,
-                            l.agent_routing_method
+                            l.context_override,
+                            l.agent_routing_method,
+                            l.lead_timezone,
+                            l.caller_id_override,
+                            l.custom_vars_json
                         FROM outbound_attempts a
                         JOIN outbound_leads l ON l.id = a.lead_id
+                        JOIN outbound_campaigns c ON c.id = a.campaign_id
                         WHERE a.id = ?
                           AND a.ended_at_utc IS NULL
                         LIMIT 1
@@ -1689,6 +2448,11 @@ class OutboundStore:
                     if row is None:
                         return None
                     result = dict(row)
+                    revision_lead = dict(result, name=result.get("lead_name"))
+                    result["lead_revision_valid"] = (
+                        not result.get("lead_revision")
+                        or result["lead_revision"] == lead_call_revision(revision_lead)
+                    )
                     raw_custom_vars = str(
                         result.pop("custom_vars_json", "{}") or "{}"
                     )
@@ -1702,9 +2466,11 @@ class OutboundStore:
                     else:
                         result["custom_vars_valid"] = True
                     result["custom_vars"] = custom_vars
-                    result["routing_method"] = _normalize_agent_routing_method(
-                        result.pop("agent_routing_method", None)
-                    )
+                    # Selector and namespace belong to the attempt. Current
+                    # campaign edits must not reinterpret an in-flight call.
+                    # Pre-migration rows have no durable namespace: reject
+                    # their automatic attach instead of guessing from today.
+                    result["routing_valid"] = result.get("routing_method") in {"ai_agent", "ai_context"}
                     return result
                 finally:
                     conn.close()

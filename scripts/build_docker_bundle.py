@@ -44,6 +44,8 @@ def source_files() -> dict[str, bytes]:
             continue
         files[relative.as_posix()] = source.read_bytes()
     files["scripts/model_setup.sh"] = (ROOT / "scripts" / "model_setup.sh").read_bytes()
+    files["docs/INSTALLATION.md"] = (ROOT / "docs" / "INSTALLATION.md").read_bytes()
+    files["docs/REMOTE_PBX_MEDIA.md"] = (ROOT / "docs" / "REMOTE_PBX_MEDIA.md").read_bytes()
     for name in LEGAL_FILES:
         files[name] = (ROOT / name).read_bytes()
     return files
