@@ -355,7 +355,9 @@ async def main():
     assert len(bounded_io._inflight) == 1
 asyncio.run(main())
 """
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=2)
+    backend = str(Path(__file__).resolve().parents[1] / "admin_ui" / "backend")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, (backend, os.environ.get("PYTHONPATH")))))
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=2, env=env)
     assert result.returncode == 0, result.stderr
 
 
@@ -390,3 +392,33 @@ async def test_review_queued_settlement_cannot_recreate_finished_journal(monkeyp
     finally:
         release.set()
         await asyncio.gather(finishing, settling, return_exceptions=True)
+
+
+@pytest.mark.parametrize("remaining", [set(), {RESOURCE}])
+def test_final_failed_finish_then_late_settlement_preserves_recoverable_record(monkeypatch, remaining):
+    second = "playbacks/aava-media-probe-" + "b" * 32
+    owner = journal.create((RESOURCE, second), None, CONNECTION)
+    owner.creating(RESOURCE)
+    owner.creating(second)
+    original = json.loads(owner.path.read_text())
+    with monkeypatch.context() as patch:
+        if remaining:
+            patch.setattr(journal, "_write", lambda *a: (_ for _ in ()).throw(OSError("write failed")))
+        else:
+            original_unlink = Path.unlink
+            def failed_unlink(path, *args, **kwargs):
+                if path == owner.path:
+                    raise OSError("unlink failed")
+                return original_unlink(path, *args, **kwargs)
+            patch.setattr(Path, "unlink", failed_unlink)
+        with pytest.raises(OSError):
+            owner.finish(remaining, remaining)
+    assert owner.data == original
+    # A late positive DELETE must not re-save a pruned/malformed resource list.
+    owner.settled(second, evidence="delete_ack")
+    owner.close()
+    recovered, = journal.recover(CONNECTION)
+    assert recovered.data["resources"] == original["resources"]
+    assert recovered.data["delete_ack"] == [second]
+    assert recovered.data["uncertain"] == [RESOURCE]
+    recovered.finish(set(), set())

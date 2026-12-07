@@ -146,19 +146,22 @@ class Ownership:
             return
         self.flush_settlements()
         settled = set().union(*(self.data.get(key, []) for key in ("delete_ack", "refused", "terminal")))
-        self.data["resources"] = sorted(remaining)
-        self.data["uncertain"] = sorted((uncertain - settled) & remaining)
+        data = dict(self.data)
+        data["resources"] = sorted(remaining)
+        data["uncertain"] = sorted((uncertain - settled) & remaining)
         for key in ("delete_ack", "refused", "terminal"):
-            self.data[key] = sorted(set(self.data.get(key, [])) & remaining)
-        self.data["phase"] = "cleanup"
+            data[key] = sorted(set(self.data.get(key, [])) & remaining)
+        data["phase"] = "cleanup"
         with _directory_lock(self.path.parent) as root:
             if remaining:
-                self.save()
+                _write(self.path, data)
             else:
                 self.path.unlink(missing_ok=True)
                 self.path.with_suffix(".lock").unlink(missing_ok=True)
                 _sync_directory(root)
-        # A failed write must retain the flock and positive in-memory evidence.
+        # Publish in-memory pruning only after the durable operation succeeds.
+        # A failed finish leaves a valid full record for queued settlements.
+        self.data = data
         self._finished = True
         self.close()
 

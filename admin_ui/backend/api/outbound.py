@@ -48,7 +48,7 @@ if project_root not in sys.path:
 from src.audio.resampler import resample_audio
 from src.core.outbound_config import VOICEMAIL_RECORDING_REQUIRED, voicemail_drop_enabled, consent_gate_enabled
 from services.credential_spans import credential_spans
-from services import bounded_io
+from services import bounded_io, configuration_lock
 from services import remote_pbx_media
 from services import pbx_probe_ownership
 from services.yaml_secrets import _fingerprint, _marker, has_markers
@@ -80,7 +80,7 @@ _probe_create_tasks: set[asyncio.Task] = set()
 _probe_cleanup_tasks: set[asyncio.Task] = set()
 _probe_owners: dict[str, pbx_probe_ownership.Ownership] = {}
 _probe_journal_paths: dict[str, Path] = {}
-_media_thread_lock = threading.RLock()
+_media_thread_lock = threading.Lock()
 _LOCAL_MEDIA_FINGERPRINT_MAX_BYTES = 1024 * 1024 * 1024
 _PBX_ROUTE_PROBE_ENDPOINT = "Local/aava-route-probe@aava-route-probe/n"
 _PBX_ROUTE_PROBE_APP_ARG = "pbx-http-route-probe"
@@ -1656,7 +1656,7 @@ async def _qualify_start_media(
         )
     try:
         if (
-            (await bounded_io.run(remote_pbx_media.media_configuration_snapshot)).revision
+            (await bounded_io.run(remote_pbx_media.media_configuration_snapshot, deadline=deadline)).revision
             != configuration.revision
         ):
             raise HTTPException(
@@ -1665,6 +1665,8 @@ async def _qualify_start_media(
             )
     except remote_pbx_media.RemoteMediaConfigurationError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(409, "Campaign Start qualification deadline expired.") from exc
     await _assert_media_content_revisions_before_deadline(
         media_uris, media_revisions, deadline, configuration
     )
@@ -1902,6 +1904,8 @@ def _read_media_ulaw(media_uri: str) -> bytes:
 
 async def _read_media_ulaw_async(media_uri: str) -> bytes:
     try:
+        if str(media_uri or "").strip().startswith("sound:ai-generated/"):
+            return await bounded_io.run(_read_media_ulaw, media_uri)
         configuration = await bounded_io.run(remote_pbx_media.media_configuration_snapshot)
         signed = remote_pbx_media.signed_media_from_uri(media_uri, configuration=configuration)
         if signed:
@@ -2019,7 +2023,12 @@ def _convert_and_persist_upload(
 
 def _list_recordings_sync() -> List[RecordingRow]:
     media_dir = _media_dir()
-    configuration = remote_pbx_media.media_configuration_snapshot()
+    configuration_error = None
+    try:
+        configuration = remote_pbx_media.media_configuration_snapshot()
+    except remote_pbx_media.RemoteMediaConfigurationError as exc:
+        configuration = None
+        configuration_error = str(exc)
     try:
         os.makedirs(media_dir, exist_ok=True)
     except Exception:
@@ -2043,6 +2052,8 @@ def _list_recordings_sync() -> List[RecordingRow]:
             media_uri = f"sound:ai-generated/{base}"
             if regular_file:
                 try:
+                    if configuration is None:
+                        raise ValueError(configuration_error)
                     media_uri, _delivery_mode = _recording_delivery(
                         entry, size_bytes, configuration
                     )
@@ -2569,8 +2580,10 @@ async def set_campaign_status(
         if expected_media_configuration is not None:
             try:
                 current_revision = (
-                    (await bounded_io.run(remote_pbx_media.media_configuration_snapshot)).revision
+                    (await bounded_io.run(remote_pbx_media.media_configuration_snapshot, deadline=expected_start_deadline)).revision
                 )
+            except TimeoutError as exc:
+                raise HTTPException(409, "Campaign Start qualification deadline expired.") from exc
             except remote_pbx_media.RemoteMediaConfigurationError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             if current_revision != expected_media_configuration.revision:
@@ -2615,10 +2628,42 @@ async def set_campaign_status(
         request_loop = asyncio.get_running_loop()
 
         def prepare_media_guard():
-            release_media_lock = (
-                _acquire_media_mutation_lock(deadline=expected_start_deadline)
-                if start_media_uris else None
-            )
+            # A filesystem stall must not retain a DB worker beyond Start's
+            # deadline. Late acquisitions release themselves before settlement.
+            handoff = {"abandoned": False, "release": None}
+            handoff_guard = threading.Lock()
+            def acquire():
+                releases = []
+                try:
+                    if start_media_uris:
+                        releases.append(_acquire_media_mutation_lock(deadline=expected_start_deadline))
+                    releases.append(configuration_lock.acquire(deadline=expected_start_deadline))
+                except BaseException:
+                    for release in reversed(releases):
+                        release()
+                    raise
+                def release_all():
+                    for release in reversed(releases):
+                        release()
+                with handoff_guard:
+                    if handoff["abandoned"]:
+                        release_all()
+                    else:
+                        handoff["release"] = release_all
+            pending = asyncio.run_coroutine_threadsafe(
+                bounded_io.run(acquire, deadline=expected_start_deadline), request_loop)
+            try:
+                pending.result(timeout=max(0.001, expected_start_deadline - time.monotonic()))
+            except BaseException:
+                with handoff_guard:
+                    handoff["abandoned"] = True
+                    release = handoff.pop("release", None)
+                    if release is not None:
+                        release()
+                pending.cancel()
+                raise
+            with handoff_guard:
+                release_media_lock = handoff.pop("release")
             try:
                 precommit_media_guard()
                 if expected_media_configuration is not None:
@@ -2657,6 +2702,8 @@ async def set_campaign_status(
         )
     except KeyError:
         raise HTTPException(status_code=404, detail="Campaign not found")
+    except TimeoutError as exc:
+        raise HTTPException(409, "Campaign Start qualification deadline expired.") from exc
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     finally:

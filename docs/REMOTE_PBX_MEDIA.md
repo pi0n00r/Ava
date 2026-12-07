@@ -13,8 +13,11 @@ than assuming an Admin-local upload is playable by Asterisk.
 
 For HTTP delivery, set AAVA_PBX_MEDIA_BASE_URL to the Admin URL reachable by the
 PBX, including /api/pbx-media. Keep AAVA_PBX_MEDIA_SIGNING_KEY in the protected
-project .env. Use a randomly generated key of at least 32 bytes. Deleting a managed signing key through Admin leaves a blank revocation binding so the container cannot reuse its startup key. Recreate Admin
-after an ARI endpoint/credential change. After a media key/URL change, reselect
+project .env. Use a randomly generated key of at least 32 bytes. Deleting a managed signing key through Admin leaves a blank revocation binding so the container cannot reuse its startup key. Before changing the ARI endpoint or principal, settle all retained probes against
+the original PBX and principal. Then recreate Admin. If the target has already
+changed, restore the original connection to settle its records. If that is not
+possible, preserve the unresolved records and leave Start blocked; an early 404
+on the new target is not cleanup evidence. After a media key/URL change, reselect
 or upload the recordings so their stored URIs use the current configuration.
 Do not publish signed URLs. Standard Admin startup provisions data/pbx-probes
 for its runtime user and preserves retained probe records and custom defaults.
@@ -27,9 +30,11 @@ to 20 seconds to fit the existing 30-second playback confirmation window.
 
 ## Start and call admission
 
-Start verifies enabled consent and voicemail recordings, uses a no-dial Local
-channel to prove the PBX can retrieve a signed marker, and observes playback of
-the saved URI on a holding bridge. Probes have their own Stasis app and exact
+Start verifies enabled consent and voicemail recordings for the selected mode.
+HTTP mode uses a no-dial Local channel to prove that the PBX can retrieve a signed
+marker, then observes playback of the saved URI on a holding bridge. Shared mode
+verifies PBX playback without the HTTP marker. Local mode validates the files on
+the local shared sounds filesystem and does not create an ARI probe. Probes have their own Stasis app and exact
 resource IDs; they never issue /dial. Each prompt completes cleanup before the
 next prompt begins. The entire two-prompt Start has a 100-second deadline.
 

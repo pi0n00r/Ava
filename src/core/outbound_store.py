@@ -152,11 +152,21 @@ def _campaign_uses_legacy_ava_http_media(campaign: Dict[str, Any]) -> bool:
     )
 
 
+def _utc_not_before(left, right) -> bool:
+    """Compare legacy instants exactly; malformed custody remains blocked."""
+    try:
+        values = [datetime.fromisoformat(str(v).replace("Z", "+00:00")) for v in (left, right)]
+        values = [v if v.tzinfo is not None else v.replace(tzinfo=timezone.utc) for v in values]
+        return values[0] >= values[1]
+    except (TypeError, ValueError, OverflowError):
+        return True
+
+
 def lead_call_revision(lead: Dict[str, Any]) -> str:
     """Content identity independent of clocks and the lease ownership token."""
     values = {key: lead.get(key) for key in (
         "phone_number", "name", "context_override", "agent_routing_method",
-        "timezone", "caller_id",
+        "lead_timezone", "caller_id_override",
     )}
     values["custom_vars"] = (
         lead.get("custom_vars") if "custom_vars" in lead
@@ -505,6 +515,7 @@ class OutboundStore:
     def _get_connection(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._db_path, timeout=30.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
+        conn.create_function("utc_not_before", 2, _utc_not_before, deterministic=True)
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA synchronous=NORMAL;")
         conn.execute("PRAGMA busy_timeout=30000;")
@@ -882,7 +893,7 @@ class OutboundStore:
                                         OR ((length(COALESCE(a.lease_token,''))!=32 OR a.lease_token GLOB '*[^0-9a-f]*'
                                                  OR length(COALESCE(outbound_leads.lease_token,''))!=32
                                                  OR outbound_leads.lease_token GLOB '*[^0-9a-f]*')
-                                             AND a.started_at_utc>=outbound_leads.updated_at_utc)
+                                             AND utc_not_before(a.started_at_utc,outbound_leads.updated_at_utc))
                                     )
                                   )
                                 """,
@@ -1005,7 +1016,8 @@ class OutboundStore:
                     conn.execute("BEGIN IMMEDIATE")
                     terminal_leads = conn.execute(
                         """
-                        SELECT l.id AS lead_id, a.id AS attempt_id, a.outcome
+                        SELECT l.id AS lead_id, l.state AS lead_state, a.id AS attempt_id,
+                               a.outcome, a.lease_token, a.dialing_started_at_utc
                         FROM outbound_leads l JOIN outbound_attempts a ON a.lead_id=l.id
                         WHERE a.ended_at_utc IS NOT NULL AND (
                             (l.state IN ('dialing','amd_pending','in_progress')
@@ -1032,7 +1044,11 @@ class OutboundStore:
                             continue
                         state = (
                             "completed" if terminal["outcome"] in ("voicemail_dropped", "machine_detected")
-                            else "canceled" if terminal["outcome"] in ("canceled", "consent_denied", "consent_timeout")
+                            else "canceled" if terminal["outcome"] in ("consent_denied", "consent_timeout")
+                            or (terminal["outcome"] == "canceled"
+                                and terminal["lead_state"] == "leased"
+                                and terminal["lease_token"]
+                                and terminal["dialing_started_at_utc"] is None)
                             else "failed"
                         )
                         cur = conn.execute(
@@ -1207,7 +1223,7 @@ class OutboundStore:
                                         OR ((length(COALESCE(a.lease_token,''))!=32 OR a.lease_token GLOB '*[^0-9a-f]*'
                                                  OR length(COALESCE(outbound_leads.lease_token,''))!=32
                                                  OR outbound_leads.lease_token GLOB '*[^0-9a-f]*')
-                                             AND a.started_at_utc>=outbound_leads.updated_at_utc)
+                                             AND utc_not_before(a.started_at_utc,outbound_leads.updated_at_utc))
                                     )
                                 )
                             )
@@ -1348,6 +1364,11 @@ class OutboundStore:
                     now = now_dt.isoformat()
                     if not outbound_campaign_in_window(dict(campaign), now_dt):
                         return False
+                    # The schedule check may block; use a fresh instant for the
+                    # final lease predicate after it has returned.
+                    now = datetime.now(timezone.utc).isoformat()
+                    if _utc_not_before(now, lead["leased_until_utc"]):
+                        return False
                     cur = conn.execute(
                         """
                         UPDATE outbound_leads
@@ -1417,9 +1438,9 @@ class OutboundStore:
                         lead is not None
                         and str(lead["state"] or "") == "leased"
                         and (
-                            expected_lease_token is None
-                            or str(lead["lease_token"] or "")
-                            == expected_lease_token
+                            (expected_lease_token is not None
+                             and str(lead["lease_token"] or "") == expected_lease_token)
+                            or (not lead["lease_token"] and expected_lease_token is None)
                         )
                         and (
                             expected_lease_token is not None
@@ -1602,6 +1623,35 @@ class OutboundStore:
                     conn.close()
 
         return await self._run(_sync)
+
+    async def completion_target_disposition(self, lead_id: str, attempt_id: str) -> str:
+        """Settle a finished owner without overwriting an operator or successor."""
+        if not self._enabled:
+            return "unresolved"
+        def read():
+            with self._lock:
+                conn = self._get_connection()
+                try:
+                    row = conn.execute(
+                        """SELECT a.ended_at_utc, a.lease_token AS attempt_lease_token, l.state, l.lease_token,
+                                  (SELECT id FROM outbound_attempts WHERE lead_id=? ORDER BY rowid DESC LIMIT 1) AS latest
+                           FROM outbound_attempts a LEFT JOIN outbound_leads l ON l.id=a.lead_id
+                           WHERE a.id=? AND a.lead_id=?""",
+                        (lead_id, attempt_id, lead_id),
+                    ).fetchone()
+                    if row is None or row["ended_at_utc"] is None:
+                        return "unresolved"
+                    if row["state"] == "canceled":
+                        return "operator_canceled"
+                    if row["latest"] != attempt_id or row["state"] == "pending" or (
+                        row["state"] == "leased" and row["lease_token"]
+                        and row["lease_token"] != row["attempt_lease_token"]
+                    ):
+                        return "superseded"
+                    return "unresolved"
+                finally:
+                    conn.close()
+        return await self._run(read)
 
     async def completion_target_deleted(self, lead_id: str, attempt_id: str) -> bool:
         """Distinguish a deleted campaign from an unaccepted terminal write."""
@@ -2376,10 +2426,15 @@ class OutboundStore:
                             a.context,
                             a.routing_method,
                             a.media_revision,
+                            a.lead_revision,
                             a.provider,
                             a.ari_channel_id AS channel_id,
                             l.phone_number,
                             l.name AS lead_name,
+                            l.context_override,
+                            l.agent_routing_method,
+                            l.lead_timezone,
+                            l.caller_id_override,
                             l.custom_vars_json
                         FROM outbound_attempts a
                         JOIN outbound_leads l ON l.id = a.lead_id
@@ -2393,6 +2448,11 @@ class OutboundStore:
                     if row is None:
                         return None
                     result = dict(row)
+                    revision_lead = dict(result, name=result.get("lead_name"))
+                    result["lead_revision_valid"] = (
+                        not result.get("lead_revision")
+                        or result["lead_revision"] == lead_call_revision(revision_lead)
+                    )
                     raw_custom_vars = str(
                         result.pop("custom_vars_json", "{}") or "{}"
                     )

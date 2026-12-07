@@ -1578,6 +1578,7 @@ async def test_recode_settlement_failure_does_not_stop_scheduler_maintenance():
 @pytest.mark.asyncio
 async def test_recode_superseded_entry_cannot_borrow_successors_identity():
     engine = _setup_race_engine()
+    engine.ari_client.add_channel_to_bridge = AsyncMock(return_value=True)
     entered, release = asyncio.Event(), asyncio.Event()
     original = engine.ari_client.send_command.side_effect
     first_read = True
@@ -1600,7 +1601,8 @@ async def test_recode_superseded_entry_cannot_borrow_successors_identity():
     await asyncio.wait_for(asyncio.gather(*tasks), 1)
     engine.ari_client.create_bridge.assert_awaited_once()
     created = [call.args[0] for call in engine._save_session.await_args_list if call.kwargs.get("new")]
-    assert all(session._stasis_entry_id.endswith("02Z") for session in created)
+    assert len(created) == 1
+    assert created[0]._stasis_entry_id.endswith("02Z")
 
 
 @pytest.mark.asyncio
@@ -1775,3 +1777,159 @@ async def test_review_failed_old_bridge_create_does_not_retire_waiting_successor
     finally:
         release.set()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_final_runtime_revision_mismatch_cannot_attach_or_play():
+    engine = _make_engine(meta=None)
+    engine.outbound_store.get_active_attempt_runtime_context.return_value = _make_meta(lead_revision_valid=False)
+    await engine._handle_outbound_amd_result("channel-1", {},
+        ["outbound_amd", "attempt-1", "HUMAN", "", "", "skipped"])
+    engine._handle_caller_stasis_start_hybrid.assert_not_awaited()
+    engine.ari_client.play_media_on_channel_with_id.assert_not_awaited()
+    assert "lead changed" in engine.outbound_store.finish_attempt.await_args.kwargs["error_message"]
+
+
+@pytest.mark.asyncio
+async def test_final_stale_runtime_read_cannot_replay_completed_machine_after_seen_marker_removed():
+    campaign = _make_campaign()
+    engine = _make_engine(campaign=campaign, meta=None)
+    meta = _make_meta(media_revision=campaign_media_revision(campaign))
+    first_read, release_stale = asyncio.Event(), asyncio.Event()
+    reads = 0
+    async def read(_):
+        nonlocal reads
+        reads += 1
+        snapshot = dict(meta)
+        if reads == 1:
+            first_read.set()
+            await release_stale.wait()
+        return snapshot
+    engine.outbound_store.get_active_attempt_runtime_context.side_effect = read
+    args = ("channel-1", {}, ["outbound_amd", "attempt-1", "MACHINE", "", "", "skipped"])
+    stale = asyncio.create_task(engine._handle_outbound_amd_result(*args))
+    try:
+        await asyncio.wait_for(first_read.wait(), 1)
+        await engine._handle_outbound_amd_result(*args)
+        assert engine.ari_client.play_media_on_channel_with_id.await_count == 1
+        engine._seen_outbound_channels.discard("channel-1")
+        assert "completion_result" in engine._outbound_attempt_meta_by_attempt_id["attempt-1"]
+        release_stale.set()
+        await asyncio.wait_for(stale, 1)
+        engine.ari_client.play_media_on_channel_with_id.assert_awaited_once()
+        engine.outbound_store.finish_attempt.assert_awaited_once()
+        assert not engine._outbound_attempt_meta_by_attempt_id
+        assert not engine._outbound_recovery_readers
+    finally:
+        release_stale.set()
+        await asyncio.gather(stale, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_final_scheduled_rejection_rechecks_owner_before_hangup(monkeypatch):
+    engine = _make_engine()
+    entry = {"retired": False}
+    engine._caller_setup_entries = {"channel-1": entry}
+    original = asyncio.wait_for
+    async def intercept(awaitable, timeout):
+        # Replace the owner after reject() constructs the operation but before
+        # wait_for schedules the inner ARI coroutine.
+        if timeout == 5.0:
+            engine._caller_setup_entries["channel-1"] = {"retired": False}
+        return await original(awaitable, timeout)
+    monkeypatch.setattr(asyncio, "wait_for", intercept)
+    await engine._reject_caller_setup_entry("channel-1", entry)
+    await entry["rejection_task"]
+    engine.ari_client.hangup_channel.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_final_shutdown_waits_for_caller_rejection_before_ari_disconnect():
+    engine = _make_engine()
+    entry = {"retired": False}
+    engine._caller_setup_entries = {"channel-1": entry}
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def hangup(_):
+        entered.set()
+        await release.wait()
+        return True
+    engine.ari_client.hangup_channel.side_effect = hangup
+    reject = asyncio.create_task(engine._reject_caller_setup_entry("channel-1", entry))
+    stop = None
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        stop = asyncio.create_task(engine._stop_outbound_scheduler(timeout_seconds=1))
+        await asyncio.sleep(.02)
+        assert not stop.done()
+        release.set()
+        await asyncio.wait_for(stop, 1)
+        assert entry["rejection_task"].done()
+    finally:
+        release.set()
+        await asyncio.gather(reject, *([stop] if stop else []), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["insert", "called_number"])
+async def test_final_old_partial_session_is_removed_before_successor_without_hanging_up_successor(stage, monkeypatch, tmp_path):
+    from tests.test_deferred_transfer_commit_audio_gate import _build_engine
+    monkeypatch.setenv("CALL_HISTORY_DB_PATH", str(tmp_path / "history.db"))
+    monkeypatch.setenv("AGENTS_DB_PATH", str(tmp_path / "agents.db"))
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "false")
+    engine = _setup_race_engine()
+    # Real cleanup owners with only PBX/provider effects replaced.
+    initialized = _build_engine()
+    for key, value in vars(initialized).items():
+        engine.__dict__.setdefault(key, value)
+    engine._persist_call_history = AsyncMock()
+    engine._execute_post_call_tools = AsyncMock()
+    engine.playback_manager.discard_terminal_playbacks = AsyncMock()
+    engine.conversation_coordinator = None
+    engine.ari_client.add_channel_to_bridge = AsyncMock(return_value=True)
+    entered, release, successor_entered = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    original_save = Engine._save_session.__get__(engine)
+    saved_old = []
+    async def save(session, **kwargs):
+        if kwargs.get("new"):
+            saved_old.append(session)
+            if stage == "insert":
+                entered.set()
+                await release.wait()
+        return await original_save(session, **kwargs)
+    engine._save_session = save
+    original_read = engine.ari_client.send_command.side_effect
+    async def read(method, resource, **kwargs):
+        if stage == "called_number" and kwargs.get("params", {}).get("variable") == "DIALED_NUMBER":
+            entered.set()
+            await release.wait()
+            return {"value": "1001"}
+        return await original_read(method, resource, **kwargs)
+    engine.ari_client.send_command.side_effect = read
+    original_owned = engine._handle_caller_stasis_start_hybrid_owned
+    async def owned(channel_id, channel, *, setup_entry):
+        if setup_entry["timestamp"].endswith("02Z"):
+            assert await engine.session_store.get_by_call_id(channel_id) is None
+            successor_entered.set()
+            return
+        await original_owned(channel_id, channel, setup_entry=setup_entry)
+    engine._handle_caller_stasis_start_hybrid_owned = owned
+    tasks = [asyncio.create_task(Engine._handle_caller_stasis_start_hybrid(engine, "channel-1",
+        {"_stasis_entry_id": "2026-12-07T00:00:01Z"}))]
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        tasks.append(asyncio.create_task(Engine._handle_caller_stasis_start_hybrid(engine, "channel-1",
+            {"_stasis_entry_id": "2026-12-07T00:00:02Z"})))
+        await asyncio.sleep(0)
+        assert not successor_entered.is_set()
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*tasks), 1)
+        assert len(saved_old) == 1 and successor_entered.is_set()
+        engine.ari_client.hangup_channel.assert_not_awaited()
+        assert await engine.session_store.get_by_call_id("channel-1") is None
+    finally:
+        release.set()
+        pending = set(tasks) | set(getattr(engine, "_caller_setup_tasks", []))
+        done, pending = await asyncio.wait(pending, timeout=2)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)

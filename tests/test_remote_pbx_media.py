@@ -3040,11 +3040,20 @@ async def test_lost_playback_response_can_settle_only_from_exact_terminal_event(
     class Events:
         async def __aenter__(self): return self
         async def __aexit__(self, *args): return False
+        received = 0
         async def receive(self):
             await sent.wait()
             resource = next(r for m, r in calls if m == "POST" and "/play/" in r)
+            playback_id = resource.rsplit("/", 1)[1]
+            self.received += 1
+            if self.received == 1:
+                playback_id = "unrelated-playback"
+            else:
+                owned = "playbacks/" + playback_id
+                assert owned in outbound._uncertain_probe_creates
+                assert owned not in outbound._probe_owners[owned].data.get("terminal", [])
             return SimpleNamespace(type=outbound.aiohttp.WSMsgType.TEXT,
-                data=json.dumps({"type": "PlaybackFinished", "playback": {"id": resource.rsplit("/", 1)[1], "state": "done"}}))
+                data=json.dumps({"type": "PlaybackFinished", "playback": {"id": playback_id, "state": "done"}}))
     class Session(Events):
         def __init__(self, **kwargs): pass
         def ws_connect(self, *args, **kwargs): return Events()
@@ -3128,13 +3137,15 @@ async def test_create_qualifies_ui_default_but_preserves_explicit_media(media_en
     media_env.mkdir()
     name = default.rsplit("/", 1)[-1] + ".ulaw"
     (media_env / name).write_bytes(b"default-prompt")
-    explicit = remote_pbx_media.media_uri_for_filename(name)
+    default_uri = remote_pbx_media.media_uri_for_filename(name)
+    (media_env / "explicit-choice.ulaw").write_bytes(b"other-prompt")
+    explicit = remote_pbx_media.media_uri_for_filename("explicit-choice.ulaw")
     supplied = {"empty": "", "builtin": default, "explicit": explicit}[selection]
     store = SimpleNamespace(create_campaign=AsyncMock(side_effect=lambda data: {"id": "fixture", **data}))
     monkeypatch.setattr(outbound, "_get_outbound_store", lambda: store)
     await outbound.create_campaign(outbound.CampaignCreateRequest(name="Fixture", **{enabled: True, field: supplied}))
     written = store.create_campaign.await_args.args[0][field]
-    assert written == explicit
+    assert written == (explicit if selection == "explicit" else default_uri)
     assert written.startswith("sound:http://")
 
 
@@ -3278,13 +3289,16 @@ async def test_recode_slow_filesystem_does_not_stall_other_admin_requests(media_
         task = asyncio.create_task(outbound.create_campaign(
             outbound.CampaignCreateRequest(name="Fixture", consent_enabled=True)))
     started = time.monotonic()
-    while not entered.is_set():
-        await asyncio.sleep(0.001)
-    await asyncio.sleep(0.01)
-    elapsed = time.monotonic() - started
-    release.set()
-    await asyncio.gather(task, return_exceptions=True)
-    assert elapsed < 0.2, "a filesystem stall blocked unrelated event-loop work"
+    try:
+        async with asyncio.timeout(1):
+            while not entered.is_set():
+                await asyncio.sleep(0.001)
+        await asyncio.sleep(0.01)
+        elapsed = time.monotonic() - started
+        assert elapsed < 0.2, "a filesystem stall blocked unrelated event-loop work"
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 1)
 
 
 @pytest.mark.asyncio
@@ -3300,13 +3314,16 @@ async def test_recode_recovery_filesystem_stall_keeps_admin_loop_responsive(monk
     started = time.monotonic()
     task = asyncio.create_task(outbound._retry_pending_probe_cleanup(
         connection={}, deadline=asyncio.get_running_loop().time() + 1))
-    while not entered.is_set():
-        await asyncio.sleep(0.001)
-    await asyncio.sleep(0.01)
-    elapsed = time.monotonic() - started
-    release.set()
-    await task
-    assert elapsed < 0.2
+    try:
+        async with asyncio.timeout(1):
+            while not entered.is_set():
+                await asyncio.sleep(0.001)
+        await asyncio.sleep(0.01)
+        elapsed = time.monotonic() - started
+        assert elapsed < 0.2
+    finally:
+        release.set()
+        await asyncio.wait_for(task, 1)
 
 
 @pytest.mark.parametrize("mode", ["local", "shared"])
@@ -3374,3 +3391,17 @@ async def test_review_upload_workers_are_bounded_and_do_not_occupy_default_execu
                 break
             await asyncio.sleep(.005)
         assert not bounded_io._inflight
+
+
+@pytest.mark.asyncio
+async def test_final_revoked_http_key_keeps_local_preview_and_recording_inventory(media_env, monkeypatch):
+    monkeypatch.setenv("AAVA_REMOTE_MEDIA_MODE", "http")
+    monkeypatch.setenv("AAVA_PBX_MEDIA_BASE_URL", "http://ava.invalid:3003/api/pbx-media")
+    monkeypatch.setenv("AAVA_PBX_MEDIA_SIGNING_KEY", "")
+    media_env.mkdir()
+    (media_env / "retained.ulaw").write_bytes(b"retained-preview")
+    assert await outbound._read_media_ulaw_async("sound:ai-generated/retained") == b"retained-preview"
+    result = outbound._list_recordings_sync()
+    assert result[0].filename == "retained.ulaw"
+    assert result[0].delivery_ready is False
+    assert result[0].delivery_error

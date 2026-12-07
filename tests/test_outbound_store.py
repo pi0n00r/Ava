@@ -506,6 +506,7 @@ async def test_release_exact_undialed_lease_closes_its_attempt(
     released = await store.release_leased_lead(
         lead["id"],
         expected_lease_updated_at=lead["updated_at_utc"],
+        expected_lease_token=lead["lease_token"],
         attempt_id=attempt_id,
         reason="fixture admission changed",
     )
@@ -993,7 +994,14 @@ async def test_outbound_store_recovers_active_attempt_lead_context(tmp_path, mon
     recovered = await store.get_active_attempt_runtime_context(attempt_id)
 
     from src.core.outbound_config import campaign_media_revision
+    from src.core.outbound_store import lead_call_revision
     assert recovered == {
+        "lead_revision": lead_call_revision(lead),
+        "lead_revision_valid": True,
+        "context_override": "sales",
+        "agent_routing_method": "ai_agent",
+        "lead_timezone": "UTC",
+        "caller_id_override": None,
         "media_revision": campaign_media_revision(campaign),
         "attempt_id": attempt_id,
         "campaign_id": campaign["id"],

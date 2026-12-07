@@ -1,8 +1,7 @@
 # Integration backup and rollback safety
 
-For v7.7.5, browser/API configuration exports require the signed-in operator's current
-password. Follow the [backup API migration](MIGRATION.md#upcoming-admin-api-changes);
-coherent SQLite preservation remains necessary for integration recovery. While
+Browser/API configuration exports require the signed-in operator's current
+password. Coherent SQLite preservation remains necessary for integration recovery. While
 writers are running, use SQLite's online backup API, including committed WAL data.
 The separate full-backup tool instead stops and verifies every writer, copies the
 stopped installation with its database sidecars, and checks database integrity on

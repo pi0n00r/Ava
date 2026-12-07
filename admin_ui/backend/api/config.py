@@ -1,5 +1,6 @@
 from fastapi import APIRouter, HTTPException, UploadFile, File, Depends, Request
 from services.private_inputs import PrivateInputRoute
+from services import configuration_lock, bounded_io
 import yaml
 from yaml.constructor import ConstructorError
 from yaml.nodes import MappingNode, SequenceNode, ScalarNode
@@ -219,7 +220,12 @@ def _running_container_names() -> set:
 
 
 def _upsert_env_key(key: str, value: str) -> None:
-    """Insert or update a single key in the project .env file."""
+    """Insert a setting while preserving a concurrent Start admission."""
+    with configuration_lock.held(env_path=settings.ENV_PATH):
+        _upsert_env_key_locked(key, value)
+
+
+def _upsert_env_key_locked(key: str, value: str) -> None:
     env_path = settings.ENV_PATH
     lines: list[str] = []
     if os.path.exists(env_path):
@@ -2054,9 +2060,9 @@ async def get_env_config():
 async def update_env(env_data: Dict[str, Any]):
     """Patch supplied settings. An echoed presence marker always preserves its credential."""
     def save():
-        with _CONFIG_UPDATE_LOCK:
+        with configuration_lock.held(env_path=settings.ENV_PATH), _CONFIG_UPDATE_LOCK:
             return _update_env_locked(env_data)
-    return await asyncio.to_thread(save)
+    return await bounded_io.run(save)
 
 
 def _update_env_locked(env_data):
@@ -3153,8 +3159,12 @@ async def import_configuration(file: UploadFile = File(...)):
                     f.write(zip_ref.read('ai-agent.yaml'))
                     
             if '.env' in file_names:
-                with open(settings.ENV_PATH, 'wb') as f:
-                    f.write(zip_ref.read('.env'))
+                env_bytes = zip_ref.read('.env')
+                def save_env():
+                    from services.fs import atomic_write_text
+                    with configuration_lock.held(env_path=settings.ENV_PATH), _CONFIG_UPDATE_LOCK:
+                        atomic_write_text(settings.ENV_PATH, env_bytes.decode("utf-8"))
+                await bounded_io.run(save_env)
                     
         return {"success": True, "message": "Configuration imported successfully."}
         

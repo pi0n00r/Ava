@@ -198,7 +198,9 @@ async def test_running_scheduler_after_restart_preserves_attempt_owned_expired_l
             # Legacy data can lack a matching token while its timestamp still
             # proves this is not an abandoned pre-attempt lease.
             with sqlite3.connect(store._db_path) as db:
-                later = (clock.current + timedelta(seconds=int(case == "finished_newer_attempt"))).isoformat().replace("+00:00", "Z")
+                later = lead["updated_at_utc"] if case == "finished_equal_attempt" else (
+                    datetime.fromisoformat(lead["updated_at_utc"]) + timedelta(seconds=1)
+                ).isoformat()
                 db.execute("UPDATE outbound_attempts SET lease_token=?, started_at_utc=? WHERE id=?", ("legacy-other-generation", later, attempt))
     clock.current += timedelta(seconds=120)
     before_lead = (await store.list_leads(cid))["leads"][0]
@@ -224,9 +226,21 @@ def test_concurrent_legacy_database_initialization_serializes_migrations(tmp_pat
     path = str(tmp_path / "legacy.db")
     assert OutboundStore(db_path=path)._enabled
     with sqlite3.connect(path) as connection:
-        connection.execute("ALTER TABLE outbound_leads DROP COLUMN lease_token")
-        connection.execute("ALTER TABLE outbound_attempts DROP COLUMN lease_token")
-        connection.execute("ALTER TABLE outbound_attempts DROP COLUMN dialing_started_at_utc")
+        # Reconstruct the legacy shape without SQLite 3.35 DROP COLUMN.
+        definitions = {}
+        for table in ("outbound_leads", "outbound_attempts"):
+            fields = []
+            for _, name, kind, required, default, primary in connection.execute(f"PRAGMA table_info({table})"):
+                if name in {"lease_token", "dialing_started_at_utc"}:
+                    continue
+                fields.append(f'"{name}" {kind}' + (" PRIMARY KEY" if primary else "")
+                              + (" NOT NULL" if required else "")
+                              + (f" DEFAULT {default}" if default is not None else ""))
+            definitions[table] = ", ".join(fields)
+        for table in ("outbound_attempts", "outbound_leads"):
+            connection.execute(f"DROP TABLE {table}")
+        for table, definition in definitions.items():
+            connection.execute(f"CREATE TABLE {table} ({definition})")
     barrier = threading.Barrier(4)
     def initialize(_):
         barrier.wait(timeout=5)
@@ -469,8 +483,10 @@ async def test_review_stalled_final_env_read_releases_sqlite_writer_by_deadline(
         return await original(*args, **kwargs)
     monkeypatch.setattr(store, "set_campaign_status", save)
     try:
-        with pytest.raises(TimeoutError):
+        with pytest.raises(outbound.HTTPException) as failure:
             await outbound.set_campaign_status(cid, outbound.CampaignStatusRequest(status="running"))
+        assert failure.value.status_code == 409
+        assert "deadline" in failure.value.detail
         assert entered.is_set()
         with sqlite3.connect(store._db_path, timeout=.05) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -492,3 +508,203 @@ async def test_review_completed_release_refusal_keeps_dialed_owner_watchable(sto
     owner = engine._outbound_attempt_meta_by_attempt_id[attempt]
     assert not owner.get("preparation_settlement_pending")
     assert (await store.list_leads(campaign["id"]))["leads"][0]["state"] == "dialing"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["start", "scheduler"])
+@pytest.mark.parametrize("attempt_time,blocked", [
+    ("2026-12-06T12:00:00Z", True),
+    ("2026-12-06T12:00:00.100Z", True),
+    ("2026-12-06T11:59:59.999Z", False),
+])
+async def test_final_legacy_expiry_compares_instants(store, clock, route, attempt_time, blocked):
+    engine, campaign, lead, attempt = await prepared(store)
+    await store.finish_attempt(attempt, outcome="error")
+    with sqlite3.connect(store._db_path) as db:
+        db.execute("UPDATE outbound_leads SET lease_token=NULL WHERE id=?", (lead["id"],))
+        db.execute("UPDATE outbound_attempts SET lease_token=NULL, started_at_utc=? WHERE id=?", (attempt_time, attempt))
+    clock.current += timedelta(minutes=10)
+    restarted = OutboundStore(store._db_path)
+    if route == "start":
+        await restarted.set_campaign_status(campaign["id"], "paused")
+        if blocked:
+            with pytest.raises(ValueError, match="pending"):
+                await restarted.set_campaign_status(campaign["id"], "running", require_pending_leads=True)
+        else:
+            await restarted.set_campaign_status(campaign["id"], "running", require_pending_leads=True)
+    else:
+        result = await restarted.lease_pending_leads(campaign["id"], limit=1)
+        assert bool(result) is not blocked
+
+
+@pytest.mark.asyncio
+async def test_final_timestamp_alone_cannot_release_tokenized_successor(store):
+    engine, campaign, lead, attempt = await prepared(store)
+    await store.finish_attempt(attempt, outcome="error")
+    await store.recycle_lead(lead["id"])
+    successor, = await store.lease_pending_leads(campaign["id"], limit=1)
+    assert successor["updated_at_utc"] == lead["updated_at_utc"]
+    assert successor["lease_token"] != lead["lease_token"]
+    assert not await store.release_leased_lead(lead["id"], expected_lease_updated_at=lead["updated_at_utc"])
+    current = (await store.list_leads(campaign["id"]))["leads"][0]
+    assert current["state"] == "leased" and current["lease_token"] == successor["lease_token"]
+    assert await store.release_leased_lead(lead["id"], expected_lease_token=successor["lease_token"])
+    assert (await store.list_leads(campaign["id"]))["leads"][0]["state"] == "pending"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field,value", [
+    ("phone_number", "1002"), ("name", "Changed"),
+    ("context_override", "other"), ("agent_routing_method", "ai_context"),
+    ("lead_timezone", "America/Toronto"), ("caller_id_override", "1003"),
+    ("custom_vars_json", '{"purpose":"changed"}'),
+])
+async def test_final_recovery_rejects_changed_dialed_lead_content(store, field, value):
+    engine, campaign, lead, attempt = await prepared(store)
+    assert await store.mark_lead_dialing(lead["id"], attempt_id=attempt)
+    before = await store.get_active_attempt_runtime_context(attempt)
+    assert before["lead_revision_valid"]
+    with sqlite3.connect(store._db_path) as db:
+        db.execute(f"UPDATE outbound_leads SET {field}=? WHERE id=?", (value, lead["id"]))
+    after = await store.get_active_attempt_runtime_context(attempt)
+    assert not after["lead_revision_valid"]
+    assert after["lead_revision"] == before["lead_revision"]
+
+
+@pytest.mark.asyncio
+async def test_final_lease_expiring_during_schedule_check_cannot_dial(store, clock, monkeypatch):
+    engine, campaign, lead, attempt = await prepared(store)
+    original = outbound_store.outbound_campaign_in_window
+    calls = 0
+    def check(*args):
+        nonlocal calls
+        calls += 1
+        result = original(*args)
+        if calls == 2:
+            clock.current += timedelta(minutes=10)
+        return result
+    monkeypatch.setattr(outbound_store, "outbound_campaign_in_window", check)
+    assert not await store.mark_lead_dialing(lead["id"], attempt_id=attempt)
+    assert (await store.list_leads(campaign["id"]))["leads"][0]["state"] == "leased"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disposition", ["canceled", "pending", "successor"])
+async def test_final_completed_owner_respects_operator_and_successor_state(store, disposition):
+    engine, campaign, lead, attempt = await prepared(store)
+    assert await store.mark_lead_dialing(lead["id"], attempt_id=attempt)
+    engine._outbound_attempt_amd = {}
+    meta = {"attempt_id": attempt, "lead_id": lead["id"], "campaign_id": campaign["id"], "channel_id": "synthetic"}
+    engine._outbound_attempt_meta_by_attempt_id[attempt] = meta
+    engine._outbound_attempt_meta_by_channel_id["synthetic"] = meta
+    if disposition == "canceled":
+        await store.set_lead_state(lead["id"], state="canceled")
+    else:
+        await store.recycle_lead(lead["id"])
+        if disposition == "successor":
+            await store.lease_pending_leads(campaign["id"], limit=1)
+    with sqlite3.connect(store._db_path) as db:
+        before = db.execute("SELECT * FROM outbound_leads WHERE id=?", (lead["id"],)).fetchone()
+    owner = engine._remember_outbound_completion("synthetic", attempt, meta,
+        result={"outcome": "error"}, lead_state="failed")
+    owner["completion_hangup_pending"] = False
+    await engine._persist_outbound_completion(owner)
+    with sqlite3.connect(store._db_path) as db:
+        assert db.execute("SELECT * FROM outbound_leads WHERE id=?", (lead["id"],)).fetchone() == before
+    assert (await store.list_attempts(campaign["id"]))["attempts"][0]["ended_at_utc"]
+    assert attempt not in engine._outbound_attempt_meta_by_attempt_id
+    assert not engine._outbound_attempt_meta_by_channel_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["predial", "dialed", "legacy"])
+async def test_final_restart_canceled_outcome_preserves_dialed_semantics(store, clock, phase):
+    engine, campaign, lead, attempt = await prepared(store)
+    if phase != "predial":
+        assert await store.mark_lead_dialing(lead["id"], attempt_id=attempt)
+    if phase == "legacy":
+        with sqlite3.connect(store._db_path) as db:
+            db.execute("UPDATE outbound_attempts SET lease_token=NULL, dialing_started_at_utc=NULL WHERE id=?", (attempt,))
+    await store.finish_attempt(attempt, outcome="canceled")
+    clock.current += timedelta(minutes=10)
+    restarted = OutboundStore(store._db_path)
+    await restarted.cleanup_stale_attempts_and_leads()
+    assert (await restarted.list_leads(campaign["id"]))["leads"][0]["state"] == ("canceled" if phase == "predial" else "failed")
+
+
+@pytest.mark.asyncio
+async def test_final_signing_key_writer_waits_for_start_commit(store, monkeypatch, tmp_path):
+    from admin_ui.backend.api import config
+    from services import remote_pbx_media
+    import time
+    path = tmp_path / ".env"
+    path.write_text("AAVA_PBX_MEDIA_SIGNING_KEY=original-key-at-least-thirty-two-bytes\n")
+    monkeypatch.setattr(config.settings, "ENV_PATH", str(path))
+    monkeypatch.setattr(config, "_credential_env_references", lambda: set())
+    monkeypatch.setenv("AAVA_REMOTE_MEDIA_MODE", "local")
+    snapshot = remote_pbx_media.media_configuration_snapshot()
+    campaign = await store.create_campaign({"name": "Config commit", "voicemail_drop_enabled": False})
+    cid = campaign["id"]
+    await store.import_leads_csv(cid, b"phone_number\n1001\n")
+    monkeypatch.setattr(outbound, "_get_outbound_store", lambda: store)
+    monkeypatch.setattr(outbound, "_qualify_start_media", AsyncMock(return_value=(snapshot, {}, time.monotonic()+3)))
+    monkeypatch.setattr(outbound, "_assert_media_content_revisions_before_deadline", AsyncMock())
+    entered, release = threading.Event(), threading.Event()
+    original = store.set_campaign_status
+    async def save(*args, **kwargs):
+        guard = kwargs["precommit_guard"]
+        def hold_commit():
+            guard()
+            entered.set()
+            assert release.wait(2)
+        kwargs["precommit_guard"] = hold_commit
+        return await original(*args, **kwargs)
+    monkeypatch.setattr(store, "set_campaign_status", save)
+    start = asyncio.create_task(outbound.set_campaign_status(cid, outbound.CampaignStatusRequest(status="running")))
+    writer = None
+    try:
+        async with asyncio.timeout(1):
+            while not entered.is_set():
+                await asyncio.sleep(.001)
+        writer = asyncio.create_task(config.update_env({"AAVA_PBX_MEDIA_SIGNING_KEY": None}))
+        await asyncio.sleep(.03)
+        assert not writer.done()
+        assert "original-key" in path.read_text()
+        release.set()
+        assert (await asyncio.wait_for(start, 1))["status"] == "running"
+        await asyncio.wait_for(writer, 1)
+        assert "original-key" not in path.read_text()
+    finally:
+        release.set()
+        await asyncio.gather(start, *([writer] if writer else []), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_final_late_media_lock_acquisition_releases_custody(store, monkeypatch):
+    from services import remote_pbx_media, bounded_io
+    import time
+    entered, unblock, released = threading.Event(), threading.Event(), threading.Event()
+    def acquire(**kwargs):
+        entered.set()
+        assert unblock.wait(2)
+        return released.set
+    monkeypatch.setattr(outbound, "_acquire_media_mutation_lock", acquire)
+    snapshot = remote_pbx_media.media_configuration_snapshot()
+    campaign = await store.create_campaign({"name": "Lock deadline", "voicemail_drop_enabled": True,
+        "voicemail_drop_media_uri": "sound:fixture"})
+    cid = campaign["id"]
+    await store.import_leads_csv(cid, b"phone_number\n1001\n")
+    monkeypatch.setattr(outbound, "_get_outbound_store", lambda: store)
+    monkeypatch.setattr(outbound, "_qualify_start_media", AsyncMock(return_value=(snapshot, {}, time.monotonic()+.2)))
+    monkeypatch.setattr(outbound, "_assert_media_content_revisions_before_deadline", AsyncMock())
+    try:
+        with pytest.raises(HTTPException) as failure:
+            await outbound.set_campaign_status(cid, outbound.CampaignStatusRequest(status="running"))
+        assert failure.value.status_code == 409 and entered.is_set()
+        assert (await asyncio.wait_for(store.get_campaign(cid), .2))["status"] == "draft"
+    finally:
+        unblock.set()
+        async with asyncio.timeout(1):
+            while bounded_io._inflight:
+                await asyncio.sleep(.005)
+    assert released.is_set()

@@ -404,11 +404,16 @@ async def test_scheduler_uses_the_transactional_lease_campaign_snapshot(monkeypa
         min_interval_seconds_between_calls=0,
         default_context="default",
         agent_routing_method="ai_context",
+        consent_enabled=1,
+        consent_media_uri="sound:poll-consent",
+        consent_timeout_seconds=5,
     )
     leased_campaign = {
         **poll_campaign,
         "updated_at_utc": "lease-generation",
         "default_context": "leased-default",
+        "consent_media_uri": "sound:leased-consent",
+        "consent_timeout_seconds": 9,
     }
     engine = _scheduler_engine(poll_campaign, leased_campaign)
 
@@ -430,6 +435,10 @@ async def test_scheduler_uses_the_transactional_lease_campaign_snapshot(monkeypa
     engine.outbound_store.release_leased_lead.assert_not_awaited()
     engine._outbound_originate_attempt.assert_awaited_once()
     assert engine._outbound_originate_attempt.await_args.args[0] == leased_campaign
+
+    owner = engine._outbound_attempt_meta_by_attempt_id["attempt-1"]
+    assert owner["media_revision"] == campaign_media_revision(leased_campaign)
+    assert owner["media_revision"] != campaign_media_revision(poll_campaign)
 
 
 @pytest.mark.asyncio

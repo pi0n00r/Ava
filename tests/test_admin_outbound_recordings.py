@@ -651,7 +651,12 @@ async def test_status_transaction_releases_precommit_custody_after_commit(
 
     def guard():
         events.append("guarded")
-        return lambda: events.append("released")
+        def release():
+            import sqlite3
+            with sqlite3.connect(store._db_path) as db:
+                assert db.execute("SELECT status FROM outbound_campaigns WHERE id=?", (campaign["id"],)).fetchone()[0] == "running"
+            events.append("released")
+        return release
 
     await store.set_campaign_status(
         campaign["id"],

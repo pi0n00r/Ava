@@ -79,7 +79,7 @@ def test_outbound_custom_vars_serialization_is_canonical_and_bounded():
 @pytest.mark.asyncio
 async def test_confirmation_accepts_matching_readback_after_write_failure():
     engine = _engine(readback={"value": '{"task":"call"}'})
-    engine.ari_client.set_channel_var.return_value = False
+    engine.ari_client.set_channel_var.side_effect = lambda *_args: False
 
     confirmed = await engine._set_and_confirm_outbound_custom_vars(
         "channel-1", '{"task":"call"}'

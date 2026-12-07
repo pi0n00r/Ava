@@ -2883,10 +2883,14 @@ class Engine:
         return owner
 
     def _release_outbound_completion(self, owner: Dict[str, Any]) -> None:
-        if not (owner.get("completion_attempt_saved") and (owner.get("completion_lead_saved") or owner.get("completion_target_deleted"))) or owner.get("completion_hangup_pending"):
+        if not (owner.get("completion_attempt_saved") and (owner.get("completion_lead_saved") or owner.get("completion_target_deleted") or owner.get("completion_target_disposition") in {"operator_canceled", "superseded"})) or owner.get("completion_hangup_pending"):
             return
         attempt_id = str(owner.get("attempt_id") or "")
         channel_id = str(owner.get("channel_id") or "")
+        # A pending restart read may hold a stale unfinished DB snapshot.
+        # Retain the terminal owner until every such reader has reconciled it.
+        if getattr(self, "_outbound_recovery_readers", {}).get(attempt_id, 0):
+            return
         if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is owner:
             self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
             self._outbound_attempt_amd.pop(attempt_id, None)
@@ -2925,7 +2929,12 @@ class Engine:
                     if callable(deleted) and await deleted(str(owner["lead_id"]), attempt_id):
                         owner["completion_target_deleted"] = True
                     else:
-                        raise RuntimeError("Outbound terminal lead write was not accepted")
+                        disposition = getattr(self.outbound_store, "completion_target_disposition", None)
+                        value = await disposition(str(owner["lead_id"]), attempt_id) if callable(disposition) else "unresolved"
+                        if value in {"operator_canceled", "superseded"}:
+                            owner["completion_target_disposition"] = value
+                        else:
+                            raise RuntimeError("Outbound terminal lead write was not accepted")
         except Exception:
             delay = min(float(owner.get("completion_retry_delay") or 0) * 2.0 or 1.0, 30.0)
             owner["completion_retry_delay"] = delay
@@ -4839,29 +4848,29 @@ class Engine:
                 self.outbound_store, "get_active_attempt_runtime_context", None
             )
             if callable(get_runtime_ctx):
+                readers = getattr(self, "_outbound_recovery_readers", None)
+                if readers is None:
+                    readers = self._outbound_recovery_readers = {}
+                readers[attempt_id] = readers.get(attempt_id, 0) + 1
                 try:
-                    meta = await get_runtime_ctx(attempt_id)
-                except Exception:
-                    logger.error(
-                        "Failed to recover outbound attempt metadata after AMD",
-                        channel_id=channel_id,
-                        attempt_id=attempt_id,
-                        exc_info=True,
-                    )
-                    meta = None
-                if meta:
-                    logger.info(
-                        "Recovered outbound attempt metadata after AMD",
-                        channel_id=channel_id,
-                        attempt_id=attempt_id,
-                        campaign_id=str(meta.get("campaign_id") or ""),
-                        lead_id=str(meta.get("lead_id") or ""),
-                    )
-                current = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
-                if current is not None:
-                    meta = current
-                elif channel_id in getattr(self, "_seen_outbound_channels", set()):
-                    return
+                    try:
+                        meta = await get_runtime_ctx(attempt_id)
+                    except Exception:
+                        logger.error("Failed to recover outbound attempt metadata after AMD",
+                                     channel_id=channel_id, attempt_id=attempt_id, exc_info=True)
+                        meta = None
+                    current = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+                    if current is not None:
+                        meta = current
+                    elif channel_id in getattr(self, "_seen_outbound_channels", set()):
+                        return
+                finally:
+                    readers[attempt_id] -= 1
+                    if not readers[attempt_id]:
+                        readers.pop(attempt_id)
+                        owner = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+                        if owner is not None and "completion_result" in owner:
+                            self._release_outbound_completion(owner)
                 if meta is not None and "completion_result" in meta:
                     await self._persist_outbound_completion(meta)
                     return
@@ -4872,6 +4881,13 @@ class Engine:
                 attempt_id,
                 None,
                 "outbound attempt metadata unavailable after AMD",
+                gate_result=gate_result,
+            )
+            return
+        if meta.get("lead_revision_valid") is False:
+            await self._reject_outbound_answered_attempt(
+                channel_id, attempt_id, meta,
+                "outbound lead changed after dialing",
                 gate_result=gate_result,
             )
             return
@@ -5278,6 +5294,7 @@ class Engine:
         # after the scheduler had a chance to hand off its exact lease owner.
         tasks = set(getattr(self, "_outbound_preparation_cleanup_tasks", set()))
         tasks.update(getattr(self, "_caller_setup_cleanup_tasks", {}).values())
+        tasks.update(getattr(self, "_caller_setup_rejection_tasks", set()))
         if tasks:
             _done, tasks = await asyncio.wait(tasks, timeout=max(0.0, deadline - asyncio.get_running_loop().time()))
         if tasks or (task is not None and not task.done()):
@@ -8129,7 +8146,11 @@ class Engine:
                 delay = 0.1
                 while getattr(self, "_caller_setup_entries", {}).get(channel_id) is entry:
                     try:
-                        if await asyncio.wait_for(self.ari_client.hangup_channel(channel_id), 5.0):
+                        async def hangup_current():
+                            if getattr(self, "_caller_setup_entries", {}).get(channel_id) is not entry:
+                                return True
+                            return await self.ari_client.hangup_channel(channel_id)
+                        if await asyncio.wait_for(hangup_current(), 5.0):
                             return
                     except (Exception, asyncio.CancelledError):
                         # This task owns the rejection until acknowledgement or
@@ -8139,6 +8160,11 @@ class Engine:
                     await asyncio.sleep(delay)
                     delay = min(2.0, delay * 2)
             task = entry["rejection_task"] = asyncio.create_task(reject())
+            retained = getattr(self, "_caller_setup_rejection_tasks", None)
+            if retained is None:
+                retained = self._caller_setup_rejection_tasks = set()
+            retained.add(task)
+            task.add_done_callback(retained.discard)
             task.add_done_callback(self._log_task_exception)
         try:
             await asyncio.wait_for(asyncio.shield(task), 0.25)
@@ -8171,6 +8197,11 @@ class Engine:
                     await self._handle_caller_stasis_start_hybrid_owned(
                         caller_channel_id, channel, setup_entry=entry)
             finally:
+                # A successor waits on settlement. Retire the old partial
+                # session before waking it, without deleting its caller.
+                if (entry["retired"] and entry.get("session") is not None
+                        and await self.session_store.get_by_call_id(caller_channel_id) is entry["session"]):
+                    await self._cleanup_call(caller_channel_id, expected_session=entry["session"])
                 rejection = entry.get("rejection_task")
                 if rejection is not None:
                     await asyncio.shield(rejection)
@@ -13987,8 +14018,14 @@ class Engine:
                     logger.debug("Hangup failed during cleanup", call_id=call_id, channel_id=channel_id, exc_info=True)
             
             # Hang up caller channel ONLY if not transferred
+            def owns_caller_channel():
+                current = getattr(self, "_caller_setup_entries", {}).get(session.caller_channel_id)
+                return (current is None or current.get("session") is session
+                        or (getattr(session, "_stasis_entry_id", None) is not None
+                            and current.get("timestamp") == session._stasis_entry_id))
+
             if getattr(session, "external_platform", None) == "vicidial":
-                if force_caller_hangup and not bool(
+                if owns_caller_channel() and force_caller_hangup and not bool(
                     getattr(session, "external_finalized", False)
                 ):
                     forced_hangup_succeeded = False
@@ -14033,7 +14070,8 @@ class Engine:
                 or await self._refresh_fax_handoff(session)
             ):
                 try:
-                    await self.ari_client.hangup_channel(session.caller_channel_id)
+                    if owns_caller_channel():
+                        await self.ari_client.hangup_channel(session.caller_channel_id)
                 except Exception:
                     logger.debug("Hangup failed during cleanup", call_id=call_id, channel_id=session.caller_channel_id, exc_info=True)
             else:
