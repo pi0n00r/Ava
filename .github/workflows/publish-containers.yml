@@ -89,7 +89,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: python -m pip install pytest pyyaml
+      - run: python -m pip install pytest pytest-asyncio pyyaml
       - run: PYTHONPATH=admin_ui/backend pytest -q tests/test_docker_distribution.py
       - run: PYTHONPATH=admin_ui/backend pytest -q admin_ui/backend/tests/test_update_cancellation.py -k 'running_job_can_be_reconciled_when_update_lock_is_missing or reconciliation_proves_absence'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
