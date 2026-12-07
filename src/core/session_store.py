@@ -8,7 +8,7 @@ with a single, thread-safe store that enforces invariants.
 import asyncio
 import time
 from datetime import datetime, timezone
-from typing import Any, Optional, Dict, Set, List
+from typing import Any, Optional, Dict, Set, List, Callable
 import structlog
 
 from src.core.models import CallSession, PlaybackRef, ProviderSession, recovery_input_matches
@@ -39,9 +39,15 @@ class SessionStore:
         
         logger.info("SessionStore initialized")
     
-    async def upsert_call(self, session: CallSession, *, require_current: bool = False) -> bool:
+    async def upsert_call(self, session: CallSession, *, require_current: bool = False,
+                          admit: Optional[Callable[[], bool]] = None) -> bool:
         """Add or update a call session atomically."""
         async with self._lock:
+            # The predicate is checked after acquiring the store lock, so a
+            # terminal event observed during an earlier await cannot insert
+            # its retired setup generation.
+            if admit is not None and not admit():
+                return False
             if require_current and (
                 self._sessions_by_call_id.get(session.call_id) is not session
                 or session.cleanup_in_progress or session.cleanup_completed

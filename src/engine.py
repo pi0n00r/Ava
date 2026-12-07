@@ -1061,9 +1061,15 @@ class Engine:
         """Default event handler for unhandled ARI events."""
         logger.debug("Received unhandled ARI event", event_type=event.get("type"), ari_event=event)
 
-    async def _save_session(self, session: CallSession, *, new: bool = False, require_current: bool = False) -> bool:
+    async def _save_session(self, session: CallSession, *, new: bool = False, require_current: bool = False,
+                            admit: Optional[Callable[[], bool]] = None) -> bool:
         """Persist session updates and keep coordinator metrics in sync."""
-        if require_current:
+        if admit is not None:
+            if not new or not await self.session_store.upsert_call(session, admit=admit):
+                return False
+            if not admit():
+                return False
+        elif require_current:
             if not await self.session_store.upsert_call(session, require_current=True):
                 return False
         else:
@@ -8449,7 +8455,14 @@ class Engine:
                 await self._cleanup_caller_setup_bridge(caller_channel_id)
                 return
             setup_entry["session"] = session
-            await self._save_session(session, new=True)
+            if not await self._save_session(
+                session, new=True,
+                admit=lambda: (
+                    not setup_entry["retired"]
+                    and getattr(self, "_caller_setup_entries", {}).get(caller_channel_id) is setup_entry
+                ),
+            ):
+                return
             session_registered = True
             setup_owners.pop(caller_channel_id, None)
             self._caller_setup_bridge_entries.pop(caller_channel_id, None)
@@ -8682,7 +8695,8 @@ class Engine:
                     or "completion_result" in verified_outbound
                 ):
                     raise _OutboundRoutingRejected("outbound owner retired before profile resolution")
-                await self._resolve_audio_profile(session, caller_channel_id)
+                if await self._resolve_audio_profile(session, caller_channel_id) is False:
+                    return
             except _OutboundRoutingRejected:
                 if (getattr(self, "_outbound_attempt_meta_by_channel_id", {}).get(caller_channel_id) is verified_outbound
                         and verified_outbound and "completion_result" not in verified_outbound):
@@ -23782,7 +23796,8 @@ class Engine:
             session.routing_method = 'default'   # neither var set; used agents.db default agent
         else:
             session.routing_method = None        # no DB default + no vars (headless/YAML edge)
-        await self._save_session(session)
+        if not await self._save_session(session, require_current=True):
+            return False
         logger.debug(
             "Stored context_name in session",
             call_id=session.call_id,
@@ -23809,7 +23824,8 @@ class Engine:
             )
             session.context_resolution_error = message
             session.error_message = message
-            await self._save_session(session)
+            if not await self._save_session(session, require_current=True):
+                return False
             logger.error(
                 "Requested YAML context is shadowed by authoritative agents.db",
                 call_id=session.call_id,
@@ -23845,7 +23861,8 @@ class Engine:
             )
             session.context_resolution_error = message
             session.error_message = message
-            await self._save_session(session)
+            if not await self._save_session(session, require_current=True):
+                return False
             logger.error(
                 "Requested Agent could not be resolved",
                 call_id=session.call_id,
@@ -23866,7 +23883,8 @@ class Engine:
             )
             session.context_resolution_error = message
             session.error_message = message
-            await self._save_session(session)
+            if not await self._save_session(session, require_current=True):
+                return False
             logger.error(
                 "Requested Agent has an invalid tool policy",
                 call_id=session.call_id,
@@ -23876,7 +23894,8 @@ class Engine:
                 remediation="Open the Agent in the Agents UI and save a valid tool policy",
             )
             return
-        await self._save_session(session)
+        if not await self._save_session(session, require_current=True):
+            return False
         # Call through the class so lightweight compatibility stubs that invoke
         # Engine._resolve_audio_profile directly do not need to grow this helper.
         await Engine._configure_no_input_watchdog(self, session, no_input_context)
@@ -23902,7 +23921,8 @@ class Engine:
                     session.email_recipient = getattr(email_ctx, "email_recipient", None)
                     session.email_from = getattr(email_ctx, "email_from", None)
                     session.email_enabled = getattr(email_ctx, "email_enabled", None)
-                    await self._save_session(session)
+                    if not await self._save_session(session, require_current=True):
+                        return False
             except Exception:
                 logger.debug(
                     "Failed to resolve per-agent email overrides for session",
@@ -23937,7 +23957,8 @@ class Engine:
                 # later pipeline-default logic doesn't override it.
                 if normalized in self.providers and previous != normalized:
                     self._assign_session_provider(session, normalized)
-                    await self._save_session(session)
+                    if not await self._save_session(session, require_current=True):
+                        return False
                     logger.info(
                         "Context/provider selection applied to session",
                         call_id=session.call_id,
@@ -23985,7 +24006,8 @@ class Engine:
             except ConfigValidationError as exc:
                 session.context_resolution_error = f"context_resolution_failed: {exc}"
                 session.error_message = session.context_resolution_error
-                await self._save_session(session)
+                if not await self._save_session(session, require_current=True):
+                    return False
                 logger.error(
                     "Selected provider has invalid settings",
                     call_id=session.call_id, provider=provider_name, error=str(exc),
@@ -24055,7 +24077,8 @@ class Engine:
                     )
                     session.context_resolution_error = message
                     session.error_message = message
-                    await self._save_session(session)
+                    if not await self._save_session(session, require_current=True):
+                        return False
                     logger.error(
                         "Wideband AudioSocket profile rejected on incompatible Asterisk",
                         call_id=session.call_id,
@@ -24072,7 +24095,8 @@ class Engine:
             # Note: context_name already stored earlier (before provider lookup)
             # so pipeline mode gets it even if provider not found
             
-            await self._save_session(session)
+            if not await self._save_session(session, require_current=True):
+                return False
             
             # Store per-call provider overrides (do NOT mutate global provider templates).
             try:
@@ -24083,7 +24107,8 @@ class Engine:
                 session.provider_overrides["provider_input_sample_rate_hz"] = transport.provider_input_sample_rate
                 session.provider_overrides["provider_output_encoding"] = transport.provider_output_encoding
                 session.provider_overrides["provider_output_sample_rate_hz"] = transport.provider_output_sample_rate
-                await self._save_session(session)
+                if not await self._save_session(session, require_current=True):
+                    return False
             except Exception:
                 logger.debug(
                     "Failed to store transport overrides on session",
@@ -24163,7 +24188,8 @@ class Engine:
                         session.email_recipient = getattr(context_config, "email_recipient", None)
                         session.email_from = getattr(context_config, "email_from", None)
                         session.email_enabled = getattr(context_config, "email_enabled", None)
-                        await self._save_session(session)
+                        if not await self._save_session(session, require_current=True):
+                            return False
                     except Exception as exc:
                         logger.error(
                             "Failed to store context config for provider",

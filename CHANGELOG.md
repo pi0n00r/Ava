@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Qualify remote prompt delivery with no-dial probes, persistent resource ownership and signed content-addressed media. Missing local generated consent files fail Start.
 - Bound filesystem work, preserve journal ownership after timeout, and keep stalled file operations from blocking Admin process shutdown or database work indefinitely.
 - Revoke managed media signing keys without resurrecting the container's startup key.
+- Fence caller setup and audio-profile saves after terminal events so late steps cannot revive a cleaned session.
 
 No new 8.x features or readiness work is included. PBX cold concurrent playback
 and caller-heard acceptance remain deployment gates; source tests do not certify them.
