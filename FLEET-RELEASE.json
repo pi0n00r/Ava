@@ -10,6 +10,7 @@
   "upstreamLicense": "MIT",
   "fleetAdditionsLicense": "AGPL-3.0-or-later",
   "repository": "https://github.com/pi0n00r/Ava",
+  "sourceHistoryRepository": "https://github.com/pi0n00r/AVA-AI-Voice-Agent-for-Asterisk",
   "upstreamRepository": "https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk",
   "independentFork": true,
   "upstreamAffiliation": false,
@@ -17,7 +18,7 @@
   "claims": {
     "sourceBuiltReleaseRequired": true,
     "upstreamHistoryComplete": false,
-    "upstreamLineageConnected": true,
+    "upstreamLineageConnected": false,
     "reconstructedSnapshotExactUpstreamCommitKnown": false,
     "humanCallAcceptance": false,
     "messageDepositDeliveryAcceptance": false,

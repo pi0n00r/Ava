@@ -184,7 +184,9 @@ operator surface and keep its speech credential distinct from browser login.
 ## Upstream and contributions
 
 The original AVA project and its contributors remain credited in
-[`CONTRIBUTORS.md`](CONTRIBUTORS.md) and the Git history. This fork is not
+[`CONTRIBUTORS.md`](CONTRIBUTORS.md) and the
+[historical repository](https://github.com/pi0n00r/AVA-AI-Voice-Agent-for-Asterisk).
+This fork is not
 associated with, endorsed by, sponsored by, or officially affiliated with the
 upstream project or its authors.
 

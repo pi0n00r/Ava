@@ -21,12 +21,9 @@ affiliated with the upstream project or its authors. References and links to
 the upstream project are retained for factual attribution and do not imply an
 official relationship.
 
-The earlier fleet Git history was reconstructed from the exact supplied
-live-root capture because its corresponding upstream commit was unavailable.
-Commit `7dcb5b1` records that boundary. The maintained branch now joins that
-exact lineage to the genuine upstream v7.5.4 commit with an explicit two-parent
-provenance bridge. This creates a real merge base for future upstream work
-without pretending that the reconstructed root was an upstream commit.
+This repository begins with a v7.7.7 source snapshot. The earlier commit
+history and its provenance record remain in the
+[historical repository](https://github.com/pi0n00r/AVA-AI-Voice-Agent-for-Asterisk).
 Accepted work currently includes call capture and
 cancellation fixes, native greeting and wait-media behaviour, confirmed message
 deposit dispatch, prepared outbound speech, Unicode format-control handling,
