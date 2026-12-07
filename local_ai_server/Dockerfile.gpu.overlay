@@ -1,0 +1,33 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+# AI-NOTICE:Author=Gary Bajaj
+
+# Dependency changes must be rebuilt with Dockerfile.gpu and promoted here as a
+# new digest. Source-only releases inherit the already-qualified CUDA/Python
+# environment so hosts do not download a second multi-gigabyte dependency layer.
+FROM ghcr.io/pi0n00r/ava-local-ai-gpu@sha256:3a810bf27eae1c645507332a88b5ee495b4b33e7944bede61317ab58322e1a8d
+
+LABEL org.opencontainers.image.base.name="ghcr.io/pi0n00r/ava-local-ai-gpu" \
+      org.opencontainers.image.base.digest="sha256:3a810bf27eae1c645507332a88b5ee495b4b33e7944bede61317ab58322e1a8d" \
+      io.pi0n00r.ava.gpu-base-revision="7599772e013c9592ccf186e197dad771c6d7685d"
+
+WORKDIR /app
+USER appuser
+
+COPY --chown=appuser:appuser . .
+
+RUN PYTHONDONTWRITEBYTECODE=1 python - <<'PY'
+from pathlib import Path
+
+source = Path("tts_backends.py").read_text(encoding="utf-8")
+compile(source, "tts_backends.py", "exec")
+assert "load_single_voice" in source
+
+import torch
+from kokoro import KPipeline
+
+assert torch.version.cuda, "CUDA-enabled PyTorch is required for GPU Kokoro"
+print("GPU overlay verified with CUDA", torch.version.cuda)
+PY

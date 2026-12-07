@@ -1,0 +1,1403 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://asterisk-ai-voice-agent.local/local-ai-server/ws-protocol.schema.json",
+  "title": "Local AI Server WebSocket Protocol",
+  "type": "object",
+  "$defs": {
+    "AuthRequest": {
+      "type": "object",
+      "required": [
+        "type",
+        "auth_token"
+      ],
+      "properties": {
+        "type": {
+          "const": "auth"
+        },
+        "auth_token": {
+          "type": "string",
+          "minLength": 1
+        },
+        "token": {
+          "type": "string"
+        },
+        "call_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "AuthResponse": {
+      "type": "object",
+      "required": [
+        "type",
+        "status"
+      ],
+      "properties": {
+        "type": {
+          "const": "auth_response"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "error"
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "SetModeRequest": {
+      "type": "object",
+      "required": [
+        "type",
+        "mode"
+      ],
+      "properties": {
+        "type": {
+          "const": "set_mode"
+        },
+        "mode": {
+          "enum": [
+            "full",
+            "stt",
+            "llm",
+            "tts"
+          ]
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "segment_energy_threshold": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 32767
+        },
+        "segment_silence_ms": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 5000
+        },
+        "output_encoding": {
+          "enum": [
+            "mulaw",
+            "linear16"
+          ]
+        },
+        "output_sample_rate_hz": {
+          "enum": [
+            8000,
+            16000
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "ModeReady": {
+      "type": "object",
+      "required": [
+        "type",
+        "mode",
+        "call_id"
+      ],
+      "properties": {
+        "type": {
+          "const": "mode_ready"
+        },
+        "mode": {
+          "enum": [
+            "full",
+            "stt",
+            "llm",
+            "tts"
+          ]
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "segment_energy_threshold": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 32767
+        },
+        "segment_silence_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 100,
+          "maximum": 5000
+        },
+        "output_encoding": {
+          "enum": [
+            "mulaw",
+            "linear16"
+          ]
+        },
+        "output_sample_rate_hz": {
+          "enum": [
+            8000,
+            16000
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "StatusRequest": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "status"
+        }
+      },
+      "additionalProperties": true
+    },
+    "StatusResponse": {
+      "type": "object",
+      "required": [
+        "type",
+        "status",
+        "capabilities",
+        "stt_backend",
+        "tts_backend",
+        "models",
+        "kroko",
+        "kokoro",
+        "config"
+      ],
+      "properties": {
+        "type": {
+          "const": "status_response"
+        },
+        "status": {
+          "type": "string"
+        },
+        "capabilities": {
+          "type": "object",
+          "required": [
+            "session_hangup_markers"
+          ],
+          "properties": {
+            "session_hangup_markers": {
+              "const": true
+            }
+          },
+          "additionalProperties": true
+        },
+        "stt_backend": {
+          "type": "string"
+        },
+        "tts_backend": {
+          "type": "string"
+        },
+        "models": {
+          "type": "object",
+          "required": [
+            "stt",
+            "llm",
+            "tts"
+          ],
+          "properties": {
+            "stt": {
+              "type": "object",
+              "required": [
+                "backend",
+                "loaded",
+                "path",
+                "display"
+              ],
+              "properties": {
+                "backend": {
+                  "type": "string"
+                },
+                "loaded": {
+                  "type": "boolean"
+                },
+                "path": {},
+                "display": {},
+                "language": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "additionalProperties": true
+            },
+            "llm": {
+              "type": "object",
+              "required": [
+                "loaded",
+                "path",
+                "display",
+                "config"
+              ],
+              "properties": {
+                "loaded": {
+                  "type": "boolean"
+                },
+                "path": {},
+                "display": {},
+                "config": {
+                  "type": "object"
+                }
+              },
+              "additionalProperties": true
+            },
+            "tts": {
+              "type": "object",
+              "required": [
+                "backend",
+                "loaded",
+                "path",
+                "display"
+              ],
+              "properties": {
+                "backend": {
+                  "type": "string"
+                },
+                "loaded": {
+                  "type": "boolean"
+                },
+                "path": {},
+                "display": {}
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        },
+        "kroko": {
+          "type": "object",
+          "required": [
+            "embedded",
+            "port",
+            "language",
+            "url",
+            "model_path"
+          ],
+          "properties": {
+            "embedded": {
+              "type": "boolean"
+            },
+            "port": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "language": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "model_path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": true
+        },
+        "kokoro": {
+          "type": "object",
+          "required": [
+            "mode",
+            "voice",
+            "model_path",
+            "api_base_url",
+            "api_key_set"
+          ],
+          "properties": {
+            "mode": {
+              "type": "string"
+            },
+            "voice": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "model_path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "api_base_url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "api_key_set": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": true
+        },
+        "config": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": true
+    },
+    "CapabilitiesRequest": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "capabilities"
+        }
+      },
+      "additionalProperties": true
+    },
+    "CapabilitiesResponse": {
+      "type": "object",
+      "required": [
+        "type",
+        "capabilities"
+      ],
+      "properties": {
+        "type": {
+          "const": "capabilities_response"
+        },
+        "capabilities": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": true
+    },
+    "SwitchModelRequest": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "switch_model"
+        },
+        "scope": {
+          "enum": [
+            "global",
+            "session"
+          ]
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "llm_config": {
+          "type": "object",
+          "properties": {
+            "system_prompt": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": true
+        },
+        "stt_backend": {
+          "type": "string"
+        },
+        "stt_model_path": {
+          "type": "string"
+        },
+        "sherpa_model_path": {
+          "type": "string"
+        },
+        "kroko_embedded": {
+          "type": "boolean"
+        },
+        "kroko_port": {
+          "type": "integer"
+        },
+        "kroko_language": {
+          "type": "string"
+        },
+        "kroko_url": {
+          "type": "string"
+        },
+        "kroko_model_path": {
+          "type": "string"
+        },
+        "faster_whisper_language": {
+          "type": "string"
+        },
+        "stt_config": {
+          "type": "object",
+          "properties": {
+            "model": {
+              "type": "string"
+            },
+            "model_path": {
+              "type": "string"
+            },
+            "device": {
+              "type": "string",
+              "enum": [
+                "cpu",
+                "cuda",
+                "auto"
+              ]
+            },
+            "compute_type": {
+              "type": "string",
+              "enum": [
+                "int8",
+                "float16",
+                "float32"
+              ]
+            },
+            "faster_whisper_language": {
+              "type": "string"
+            },
+            "whisper_cpp_language": {
+              "type": "string"
+            },
+            "whisper_cpp_model_path": {
+              "type": "string"
+            },
+            "sherpa_model_path": {
+              "type": "string"
+            },
+            "sherpa_model_type": {
+              "type": "string",
+              "enum": [
+                "online",
+                "offline"
+              ]
+            },
+            "sherpa_vad_model_path": {
+              "type": "string"
+            },
+            "sherpa_sense_voice_language": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "zh",
+                "en",
+                "ja",
+                "ko",
+                "yue"
+              ]
+            },
+            "sherpa_sense_voice_use_itn": {
+              "type": "boolean"
+            },
+            "tone_model_path": {
+              "type": "string"
+            },
+            "tone_decoder_type": {
+              "type": "string",
+              "enum": [
+                "beam_search",
+                "greedy"
+              ]
+            },
+            "tone_kenlm_path": {
+              "type": "string"
+            },
+            "kroko_url": {
+              "type": "string"
+            },
+            "kroko_language": {
+              "type": "string"
+            },
+            "kroko_port": {
+              "type": "integer"
+            },
+            "kroko_embedded": {
+              "type": "boolean"
+            },
+            "kroko_model_path": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": true
+        },
+        "runtime_config": {
+          "type": "object",
+          "properties": {
+            "enable_filler_audio": {
+              "type": "boolean"
+            },
+            "llm_streaming_tts_overlap": {
+              "type": "boolean"
+            }
+          }
+        },
+        "whisper_cpp_language": {
+          "type": "string"
+        },
+        "sherpa_model_type": {
+          "type": "string",
+          "enum": [
+            "online",
+            "offline"
+          ]
+        },
+        "sherpa_vad_model_path": {
+          "type": "string"
+        },
+        "sherpa_sense_voice_language": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "zh",
+            "en",
+            "ja",
+            "ko",
+            "yue"
+          ]
+        },
+        "sherpa_sense_voice_use_itn": {
+          "type": "boolean"
+        },
+        "tone_model_path": {
+          "type": "string"
+        },
+        "tone_decoder_type": {
+          "type": "string",
+          "enum": [
+            "beam_search",
+            "greedy"
+          ]
+        },
+        "tone_kenlm_path": {
+          "type": "string"
+        },
+        "tts_backend": {
+          "type": "string"
+        },
+        "tts_model_path": {
+          "type": "string"
+        },
+        "kokoro_voice": {
+          "type": "string"
+        },
+        "kokoro_lang": {
+          "type": "string",
+          "enum": [
+            "a",
+            "b",
+            "e",
+            "f",
+            "h",
+            "i",
+            "j",
+            "p",
+            "z"
+          ]
+        },
+        "kokoro_mode": {
+          "type": "string"
+        },
+        "kokoro_model_path": {
+          "type": "string"
+        },
+        "kokoro_api_base_url": {
+          "type": "string"
+        },
+        "kokoro_api_key": {
+          "type": "string"
+        },
+        "kokoro_api_model": {
+          "type": "string"
+        },
+        "llm_model_path": {
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "session"
+              }
+            },
+            "required": [
+              "scope"
+            ]
+          },
+          "then": {
+            "required": [
+              "call_id",
+              "llm_config"
+            ],
+            "properties": {
+              "llm_config": {
+                "required": [
+                  "system_prompt"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "additionalProperties": true
+    },
+    "SwitchResponse": {
+      "type": "object",
+      "required": [
+        "type",
+        "status",
+        "message"
+      ],
+      "properties": {
+        "type": {
+          "const": "switch_response"
+        },
+        "status": {
+          "enum": [
+            "success",
+            "no_change",
+            "error"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "changed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "scope": {
+          "enum": [
+            "global",
+            "session"
+          ]
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "ReloadModelsRequest": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "reload_models"
+        }
+      },
+      "additionalProperties": true
+    },
+    "ReloadLLMRequest": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "reload_llm"
+        }
+      },
+      "additionalProperties": true
+    },
+    "ReloadResponse": {
+      "type": "object",
+      "required": [
+        "type",
+        "status",
+        "message"
+      ],
+      "properties": {
+        "type": {
+          "const": "reload_response"
+        },
+        "status": {
+          "enum": [
+            "success",
+            "error"
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "LLMRequest": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "llm_request"
+        },
+        "text": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "LLMResponse": {
+      "type": "object",
+      "required": [
+        "type",
+        "text",
+        "call_id",
+        "mode"
+      ],
+      "properties": {
+        "type": {
+          "const": "llm_response"
+        },
+        "text": {
+          "type": "string"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "LLMToolRequest": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "llm_tool_request"
+        },
+        "text": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "tool_choice": {
+          "enum": [
+            "auto",
+            "required",
+            "none"
+          ]
+        },
+        "tool_policy": {
+          "enum": [
+            "auto",
+            "strict",
+            "compatible",
+            "off"
+          ]
+        },
+        "protocol_version": {
+          "type": "integer"
+        },
+        "allowed_tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "latest_user_text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "LLMToolResponse": {
+      "type": "object",
+      "required": [
+        "type",
+        "call_id",
+        "tool_calls",
+        "finish_reason"
+      ],
+      "properties": {
+        "type": {
+          "const": "llm_tool_response"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "tool_calls": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "finish_reason": {
+          "enum": [
+            "tool_calls",
+            "stop",
+            "error"
+          ]
+        },
+        "tool_path": {
+          "enum": [
+            "structured",
+            "parser",
+            "repair",
+            "heuristic",
+            "none"
+          ]
+        },
+        "tool_parse_failures": {
+          "type": "integer"
+        },
+        "repair_attempts": {
+          "type": "integer"
+        },
+        "structured_attempts": {
+          "type": "integer"
+        },
+        "protocol_version": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    },
+    "ToolContext": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "hangup_policy"
+            ]
+          },
+          "then": {
+            "required": [
+              "protocol_version",
+              "hangup_marker_digest"
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "type": {
+          "const": "tool_context"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "allowed_tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "tool_policy": {
+          "enum": [
+            "auto",
+            "strict",
+            "compatible",
+            "off"
+          ]
+        },
+        "hangup_policy": {
+          "type": "object",
+          "required": [
+            "markers"
+          ],
+          "properties": {
+            "markers": {
+              "type": "object",
+              "required": [
+                "end_call"
+              ],
+              "properties": {
+                "end_call": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 100,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  }
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        },
+        "hangup_marker_source": {
+          "type": "string"
+        },
+        "hangup_marker_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$"
+        },
+        "protocol_version": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    },
+    "ToolResult": {
+      "type": "object",
+      "required": [
+        "type",
+        "tool_name"
+      ],
+      "properties": {
+        "type": {
+          "const": "tool_result"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "tool_name": {
+          "type": "string"
+        },
+        "function_call_id": {
+          "type": "string"
+        },
+        "result": {},
+        "is_error": {
+          "type": "boolean"
+        },
+        "protocol_version": {
+          "type": "integer"
+        },
+        "output_encoding": {
+          "enum": [
+            "mulaw",
+            "linear16"
+          ]
+        },
+        "output_sample_rate_hz": {
+          "enum": [
+            8000,
+            16000
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "TTSRequest": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "tts_request"
+        },
+        "text": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "encoding": {
+          "type": "string"
+        },
+        "sample_rate_hz": {
+          "type": "integer"
+        },
+        "output_encoding": {
+          "enum": [
+            "mulaw",
+            "linear16"
+          ]
+        },
+        "output_sample_rate_hz": {
+          "enum": [
+            8000,
+            16000
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "TTSResponse": {
+      "type": "object",
+      "required": [
+        "type",
+        "text",
+        "call_id",
+        "audio_data",
+        "encoding",
+        "sample_rate_hz",
+        "byte_length"
+      ],
+      "properties": {
+        "type": {
+          "const": "tts_response"
+        },
+        "text": {
+          "type": "string"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "audio_data": {
+          "type": "string"
+        },
+        "encoding": {
+          "type": "string"
+        },
+        "sample_rate_hz": {
+          "type": "integer"
+        },
+        "byte_length": {
+          "type": "integer"
+        },
+        "request_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "AudioFrameRequest": {
+      "type": "object",
+      "required": [
+        "type",
+        "data"
+      ],
+      "properties": {
+        "type": {
+          "const": "audio"
+        },
+        "data": {
+          "type": "string"
+        },
+        "rate": {
+          "type": "integer"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "output_encoding": {
+          "enum": [
+            "mulaw",
+            "linear16"
+          ]
+        },
+        "output_sample_rate_hz": {
+          "enum": [
+            8000,
+            16000
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "TranscribeRequest": {
+      "type": "object",
+      "required": [
+        "type",
+        "data",
+        "encoding",
+        "sample_rate_hz",
+        "request_id"
+      ],
+      "properties": {
+        "type": {
+          "const": "transcribe_request"
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5120000
+        },
+        "encoding": {
+          "const": "pcm_s16le"
+        },
+        "sample_rate_hz": {
+          "const": 16000
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "language": {
+          "type": "string",
+          "pattern": "^(?:[a-z]{2}|auto)$"
+        }
+      },
+      "additionalProperties": true
+    },
+    "TranscribeResponse": {
+      "type": "object",
+      "required": [
+        "type",
+        "status",
+        "request_id"
+      ],
+      "properties": {
+        "type": {
+          "const": "transcribe_response"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "error"
+          ]
+        },
+        "request_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "STTResult": {
+      "type": "object",
+      "required": [
+        "type",
+        "text",
+        "call_id",
+        "mode",
+        "is_final",
+        "is_partial"
+      ],
+      "properties": {
+        "type": {
+          "const": "stt_result"
+        },
+        "text": {
+          "type": "string"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "is_final": {
+          "type": "boolean"
+        },
+        "is_partial": {
+          "type": "boolean"
+        },
+        "confidence": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "request_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "TTSAudioMetadata": {
+      "type": "object",
+      "required": [
+        "type",
+        "call_id",
+        "mode",
+        "encoding",
+        "sample_rate_hz",
+        "byte_length"
+      ],
+      "properties": {
+        "type": {
+          "const": "tts_audio"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "encoding": {
+          "type": "string"
+        },
+        "sample_rate_hz": {
+          "type": "integer"
+        },
+        "byte_length": {
+          "type": "integer"
+        },
+        "request_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/AuthRequest"
+    },
+    {
+      "$ref": "#/$defs/AuthResponse"
+    },
+    {
+      "$ref": "#/$defs/SetModeRequest"
+    },
+    {
+      "$ref": "#/$defs/ModeReady"
+    },
+    {
+      "$ref": "#/$defs/StatusRequest"
+    },
+    {
+      "$ref": "#/$defs/StatusResponse"
+    },
+    {
+      "$ref": "#/$defs/CapabilitiesRequest"
+    },
+    {
+      "$ref": "#/$defs/CapabilitiesResponse"
+    },
+    {
+      "$ref": "#/$defs/SwitchModelRequest"
+    },
+    {
+      "$ref": "#/$defs/SwitchResponse"
+    },
+    {
+      "$ref": "#/$defs/ReloadModelsRequest"
+    },
+    {
+      "$ref": "#/$defs/ReloadLLMRequest"
+    },
+    {
+      "$ref": "#/$defs/ReloadResponse"
+    },
+    {
+      "$ref": "#/$defs/LLMRequest"
+    },
+    {
+      "$ref": "#/$defs/LLMResponse"
+    },
+    {
+      "$ref": "#/$defs/LLMToolRequest"
+    },
+    {
+      "$ref": "#/$defs/LLMToolResponse"
+    },
+    {
+      "$ref": "#/$defs/ToolContext"
+    },
+    {
+      "$ref": "#/$defs/ToolResult"
+    },
+    {
+      "$ref": "#/$defs/TTSRequest"
+    },
+    {
+      "$ref": "#/$defs/TTSResponse"
+    },
+    {
+      "$ref": "#/$defs/AudioFrameRequest"
+    },
+    {
+      "$ref": "#/$defs/TranscribeRequest"
+    },
+    {
+      "$ref": "#/$defs/TranscribeResponse"
+    },
+    {
+      "$ref": "#/$defs/STTResult"
+    },
+    {
+      "$ref": "#/$defs/TTSAudioMetadata"
+    }
+  ]
+}

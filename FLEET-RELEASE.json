@@ -1,0 +1,141 @@
+{
+  "schemaVersion": 1,
+  "project": "Ava",
+  "release": "7.7.7",
+  "sourceCommit": "58b808d3357d74ccb59dddcfb8b35a66cbc5656b",
+  "sourceTree": "9a9ed4c51e7ff03a0eed5422ca9c86f52f8e7738",
+  "reconstructionBoundaryCommit": "ac59ca088cacd76d71291bf9bec6827c104f913f",
+  "upstreamBaseCommit": "64df6909c865da3c067d4bc639b40241852339b5",
+  "provenanceBridgeCommit": "4546da569ff13e07976a0cb34c1953a1b71a89dc",
+  "upstreamLicense": "MIT",
+  "fleetAdditionsLicense": "AGPL-3.0-or-later",
+  "repository": "https://github.com/pi0n00r/Ava",
+  "upstreamRepository": "https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk",
+  "independentFork": true,
+  "upstreamAffiliation": false,
+  "runtimeImage": null,
+  "claims": {
+    "sourceBuiltReleaseRequired": true,
+    "upstreamHistoryComplete": false,
+    "upstreamLineageConnected": true,
+    "reconstructedSnapshotExactUpstreamCommitKnown": false,
+    "humanCallAcceptance": false,
+    "messageDepositDeliveryAcceptance": false,
+    "productionDeployment": false,
+    "stablePromotion": false
+  },
+  "sourceIdentityScope": "last code-bearing commit before release metadata",
+  "reviewCorrectionCommits": [
+    "6cdcc07d00b75dd36e6ad5ac06f5605038256cce",
+    "c0862007919a299bf758ea32f7547339bf7f82cc"
+  ],
+  "status": "selective_7x_source_verified",
+  "withdrawnFleetFixes": [
+    {
+      "commit": "6ffb1218c532a62e385b23c419e6841ac9881fa1",
+      "originalCommit": "6c7fb78f1164ee1c1f65b04868af456057ea6680"
+    },
+    {
+      "commit": "ca934b728f56d912fce93ad775dbd504961d110f",
+      "originalCommit": "ee45a2183894cbd2e4d31a6e408f9e4a745c14e3"
+    },
+    {
+      "commit": "d565f2910aeef854af81df81990679103df827fe",
+      "originalCommit": "d34027e08c742809a32cbfb4a4713f070a5b316e"
+    },
+    {
+      "commit": "9ecc7e9c28f0e3538bbab48dd8c90e6729c8b15f",
+      "originalCommit": "63955c49f1a9cc1a73e3e6634c0a058653454ebb"
+    },
+    {
+      "commit": "746bcda088e299d7fe6581505eee409eff37f4c1",
+      "originalCommit": "8237a48838abd7e897035cf893719a775b94a524"
+    },
+    {
+      "commit": "2c703c2f7250d847bcc806f1bdb3aac54f227b3d",
+      "originalCommit": "2218ccdf3e5e78e49268f8d19c1c53c0b242b346"
+    },
+    {
+      "commit": "d4b8f3e3a2432e92d3b75e42405255f7f92cf248",
+      "originalCommit": "a9a6e5902de9579a197c9cd2765ae0d786fdc7bb"
+    }
+  ],
+  "withdrawalCommit": "8b6a39940553e1f6ab2a1a1f0f418ce2bf313ebc",
+  "retainedErrata": [
+    "four-component release/recovery identities",
+    "maintained-fork recovery discovery",
+    "forward-only v7.7.6 errata storage preflight",
+    "preserve existing operator default recordings",
+    "consent-playback log redaction"
+  ],
+  "excludedScopes": [
+    "new outbound post-answer/caller lifecycle stack",
+    "remote-PBX signed media and probe lifecycle stack",
+    "dependent lease-admission/schema changes",
+    "new 8.x readiness and features",
+    "unselected upstream v7.7.7 release and readiness changes"
+  ],
+  "baseMaintenanceRelease": "7.7.6.1",
+  "baseMaintenanceCommit": "26c6b9c8d1382be3ed5382c89c9617a396ada11e",
+  "selectedUpstreamCommits": [
+    {
+      "upstreamCommit": "95d62f8ede2c53e11d251680440ccdf08949736c",
+      "appliedCommit": "97ad8cc012c81ab0e3fb32d629e4577f96a70857",
+      "scope": [
+        "Place changelog under fleet Unreleased, preserving interim release history."
+      ]
+    },
+    {
+      "upstreamCommit": "266ea6a2ea42ddde8d1c4d6481843914d4b0a8bc",
+      "appliedCommit": "29b9bb625734adbc7196f74ce9cf650db16fc08f",
+      "scope": [
+        "Changelog only."
+      ]
+    },
+    {
+      "upstreamCommit": "59c3eff6635d8aa3360790893b4b80914dfad6de",
+      "appliedCommit": "d1cdfc21e50830c06e023a15d0372765b52ffe55",
+      "scope": [
+        "Changelog only."
+      ]
+    },
+    {
+      "upstreamCommit": "f5848aec7d2ad2108548dccab09aa52eb748c55f",
+      "appliedCommit": "0ebef546690004a9e66e9e6d468cbbc235e6ad3a",
+      "scope": [
+        "Changelog only."
+      ]
+    },
+    {
+      "upstreamCommit": "717cba023a7849c9d4e2ca0327ff501b45406351",
+      "appliedCommit": "3756eb719919c4e8e749740fbadb30958114ec6c",
+      "scope": [
+        "Changelog only."
+      ]
+    },
+    {
+      "upstreamCommit": "7309752c07b50085023889d3bdf3e33b13e28393",
+      "appliedCommit": "20fe14c4a63e3cc0f78759271b212b968decd81d",
+      "scope": [
+        "Changelog only."
+      ]
+    },
+    {
+      "upstreamCommit": "1cf06e06e17b02c05b798085f96b270e43bdb1c7",
+      "appliedCommit": "6f646cd8041482a869d528ee1e52de4a2fbaa475",
+      "scope": [
+        "Preserve the untracked deployment config/ai-agent.yaml boundary; apply the defaults through the maintained canonical and generated catalogs.",
+        "Changelog retained under Unreleased."
+      ]
+    },
+    {
+      "upstreamCommit": "8b5ae08b47f451ad84798ab2a77e82da7507265e",
+      "appliedCommit": "4919dd43580ad93c3053bdc8259d9ae5a280ed6c",
+      "scope": [
+        "Partial import: only the two refusal messages and related 7.x operator guidance.",
+        "Reject the blanket unknown-capacity exception for every later 7.7 release; preserve forward-only checks and four-component errata support.",
+        "Exclude new Prepare-for-8 documentation and topology-specific automatic expansion guidance."
+      ]
+    }
+  ]
+}

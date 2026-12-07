@@ -1,0 +1,345 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+# AI-NOTICE:Author=Gary Bajaj
+name: Publish Docker images
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: Existing release tag to add to immutable SHA images (for example, v7.7.5.5)
+        required: false
+        type: string
+      source_sha:
+        description: Full 40-character source SHA to build or identify existing sha-* images
+        required: false
+        type: string
+      mark_latest:
+        description: Also point latest at the same immutable images
+        required: false
+        default: true
+        type: boolean
+      gpu_only:
+        description: Build only the CUDA Local AI image for an existing source SHA
+        required: false
+        default: false
+        type: boolean
+  pull_request:
+    branches: [main]
+    paths:
+      - CHANGELOG.md
+      - Dockerfile
+      - README.md
+      - admin_ui/**
+      - assets/audio/**
+      - deploy/docker/**
+      - local_ai_server/**
+      - main.py
+      - requirements.txt
+      - scripts/build_docker_bundle.py
+      - scripts/verify_gpu_overlay.py
+      - scripts/model_setup.sh
+      - src/**
+      - tests/test_docker_distribution.py
+      - .github/workflows/publish-containers.yml
+  push:
+    branches: [main]
+    paths:
+      - CHANGELOG.md
+      - Dockerfile
+      - admin_ui/**
+      - assets/audio/**
+      - config/**
+      - deploy/docker/**
+      - local_ai_server/**
+      - main.py
+      - requirements.txt
+      - scripts/build_docker_bundle.py
+      - scripts/verify_gpu_overlay.py
+      - scripts/model_setup.sh
+      - src/**
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  AVA_SOURCE_SHA: ${{ inputs.source_sha || github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  validate:
+    if: github.event_name != 'workflow_dispatch' || (inputs.release_version == '' && !inputs.gpu_only)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.AVA_SOURCE_SHA }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify exact source checkout
+        run: |
+          if [[ ! "$AVA_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "AVA_SOURCE_SHA must be a full lowercase commit SHA" >&2
+            exit 1
+          fi
+          test "$(git rev-parse HEAD)" = "$AVA_SOURCE_SHA"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install pytest pyyaml
+      - run: PYTHONPATH=admin_ui/backend pytest -q tests/test_docker_distribution.py
+      - run: bash -n deploy/docker/install.sh scripts/model_setup.sh deploy/docker/asterisk/entrypoint.sh
+      - run: python -m compileall -q deploy/docker/asterisk/render_config.py scripts/build_docker_bundle.py
+      - run: python scripts/verify_gpu_overlay.py
+      - name: Build self-contained Docker package
+        run: python scripts/build_docker_bundle.py --version "${AVA_SOURCE_SHA::12}" --source-ref "$AVA_SOURCE_SHA" --output dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ava-docker-${{ env.AVA_SOURCE_SHA }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+      - name: Validate both Compose profiles
+        working-directory: deploy/docker
+        run: |
+          cp .env.example .env
+          chmod 0600 .env
+          COMPOSE_PROFILES=starter docker compose -f compose.yaml config --quiet
+          COMPOSE_PROFILES=external-pbx docker compose -f compose.yaml config --quiet
+
+  publish:
+    needs: validate
+    if: github.event_name != 'workflow_dispatch' || (inputs.release_version == '' && !inputs.gpu_only)
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ava-ai-engine
+            file: Dockerfile
+            context: .
+          - name: ava-admin-ui
+            file: admin_ui/Dockerfile
+            context: .
+          - name: ava-local-ai
+            file: local_ai_server/Dockerfile
+            context: local_ai_server
+          - name: ava-local-ai-gpu
+            file: local_ai_server/Dockerfile.gpu.overlay
+            context: local_ai_server
+          - name: ava-starter-asterisk
+            file: deploy/docker/asterisk/Dockerfile
+            context: .
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.AVA_SOURCE_SHA }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
+          tags: |
+            type=raw,value=maintained
+            type=raw,value=sha-${{ env.AVA_SOURCE_SHA }}
+          labels: |
+            org.opencontainers.image.revision=${{ env.AVA_SOURCE_SHA }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          platforms: linux/amd64
+          provenance: mode=max
+          sbom: true
+          build-args: ${{ matrix.build_args }}
+
+  publish-local-ai-gpu:
+    if: github.event_name == 'workflow_dispatch' && inputs.gpu_only
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.AVA_SOURCE_SHA }}
+          persist-credentials: false
+      - name: Verify exact source checkout
+        run: |
+          if [[ ! "$AVA_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "AVA_SOURCE_SHA must be a full lowercase commit SHA" >&2
+            exit 1
+          fi
+          test "$(git rev-parse HEAD)" = "$AVA_SOURCE_SHA"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/ava-local-ai-gpu
+          tags: |
+            type=raw,value=maintained
+            type=raw,value=sha-${{ env.AVA_SOURCE_SHA }}
+          labels: |
+            org.opencontainers.image.revision=${{ env.AVA_SOURCE_SHA }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: local_ai_server
+          file: local_ai_server/Dockerfile.gpu.overlay
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          platforms: linux/amd64
+          provenance: mode=max
+          sbom: true
+
+  retag-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.release_version != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Alias immutable release images
+        env:
+          OWNER: ${{ github.repository_owner }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          MARK_LATEST: ${{ inputs.mark_latest }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]; then
+            echo "Invalid release_version: $RELEASE_VERSION" >&2
+            exit 1
+          fi
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "source_sha must be a full lowercase commit SHA" >&2
+            exit 1
+          fi
+
+          for name in ava-ai-engine ava-admin-ui ava-local-ai ava-local-ai-gpu ava-starter-asterisk; do
+            source="ghcr.io/${OWNER}/${name}:sha-${SOURCE_SHA}"
+            versioned="ghcr.io/${OWNER}/${name}:${RELEASE_VERSION}"
+            tags=(--tag "$versioned")
+            if [ "$MARK_LATEST" = "true" ]; then
+              tags+=(--tag "ghcr.io/${OWNER}/${name}:latest")
+            fi
+            docker buildx imagetools inspect "$source" >/dev/null
+            docker buildx imagetools create "${tags[@]}" "$source"
+            docker buildx imagetools inspect "$versioned"
+          done
+
+  publish-cli-release-assets:
+    if: github.event_name == 'workflow_dispatch' && inputs.release_version != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release source and tag
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]; then
+            echo "Invalid release_version: $RELEASE_VERSION" >&2
+            exit 1
+          fi
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "source_sha must be a full lowercase commit SHA" >&2
+            exit 1
+          fi
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-list -n 1 "$RELEASE_VERSION")" = "$SOURCE_SHA"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+          cache-dependency-path: cli/go.sum
+      - name: Build and verify versioned CLI assets
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          set -euo pipefail
+          make cli-build-all cli-checksums VERSION="$RELEASE_VERSION"
+          test "$(bin/agent-linux-amd64 version | awk '/^Version:/ {print $2}')" = "$RELEASE_VERSION"
+          (cd bin && sha256sum --check SHA256SUMS)
+      - name: Attach CLI assets to the existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          set -euo pipefail
+          gh release view "$RELEASE_VERSION" >/dev/null
+          gh release upload "$RELEASE_VERSION" bin/agent-* bin/SHA256SUMS --clobber
+
+  smoke-starter:
+    if: github.event_name == 'push'
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and extract exact-source package
+        run: |
+          python scripts/build_docker_bundle.py \
+            --version "$GITHUB_SHA" \
+            --source-ref "$GITHUB_SHA" \
+            --output dist
+          tar -xzf "dist/ava-docker-${GITHUB_SHA}.tar.gz" -C dist
+      - name: Install starter profile
+        working-directory: dist/ava-docker-${{ github.sha }}
+        run: ./install.sh starter
+      - name: Verify healthy dual-stack starter
+        working-directory: dist/ava-docker-${{ github.sha }}
+        run: |
+          for attempt in $(seq 1 60); do
+            all_healthy=true
+            for container in ava-ai-engine ava-local-ai ava-admin ava-starter-asterisk; do
+              state=$(docker inspect --format '{{.State.Status}} {{.State.Health.Status}}' "$container" 2>/dev/null || true)
+              [ "$state" = "running healthy" ] || all_healthy=false
+            done
+            if [ "$all_healthy" = true ]; then
+              break
+            fi
+            if [ "$attempt" -eq 60 ]; then
+              docker compose ps
+              docker compose logs --tail=100
+              exit 1
+            fi
+            sleep 10
+          done
+          curl --fail --silent --show-error --noproxy '*' http://127.0.0.1:3003/health >/dev/null
+          curl --fail --silent --show-error --noproxy '*' 'http://[::1]:3003/health' >/dev/null
+          docker exec ava-starter-asterisk grep -F 'bind=[::]:5060' /etc/asterisk/pjsip.conf
+          transport=$(docker exec ava-starter-asterisk asterisk -rx 'pjsip show transport transport-udp')
+          printf '%s\n' "$transport"
+          printf '%s\n' "$transport" | grep -F '[::]:5060'
+      - name: Remove smoke stack
+        if: always()
+        working-directory: dist/ava-docker-${{ github.sha }}
+        run: docker compose down --volumes --remove-orphans

@@ -1,0 +1,1073 @@
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import axios from 'axios';
+import { toast } from 'sonner';
+import yaml from 'js-yaml';
+import { ArrowLeft, Save } from 'lucide-react';
+import { AgentAvatarPicker, type AgentAppearance } from './AgentAvatar';
+import { FormInput, FormSelect, FormLabel } from '../ui/FormComponents';
+import HelpTooltip from '../ui/HelpTooltip';
+import { isFullAgentProvider } from '../../utils/providerNaming';
+import AgentToolPicker from './AgentToolPicker';
+import {
+    transferDestinationsFromConfig,
+    inactivityFallbackDestinations,
+    type TransferDestination,
+} from './agentToolInventory';
+import type { AgentResourceOption } from './ResourceAccessEditor';
+import {
+    ToolDef, AgentToolState, parseAgentConfig, serializeAgentConfig, phaseOf, isToolChecked,
+} from './agentToolConfig';
+import { PromptToolHighlight } from '../ui/PromptToolHighlight';
+import { canonicalToolName, type ToolStatus } from '../../utils/promptTools';
+import { voiceControlState, type ProviderVoiceMeta } from '../../utils/agentVoice';
+
+export interface Agent {
+    avatar_preset?: string | null;
+    avatar_image?: string | null;
+    slug: string;
+    display_name: string;
+    extension?: string;
+    role_label?: string;
+    provider: string;
+    voice?: string;
+    greeting?: string;
+    prompt: string;
+    audio_profile?: string;
+    is_active: number;
+    is_default: number;
+    is_operator_managed: number;
+    source_file?: string;
+    tools_json?: string;
+    mcp_json?: string;
+    extra_json?: string;
+    tool_configs_json?: string;
+    hangup_policy_json?: string;
+    notes?: string;
+    email_recipient?: string;
+    email_from?: string;
+    email_enabled?: boolean | null;
+}
+
+interface AgentTemplate {
+    id: string;
+    display_name: string;
+    prompt: string;
+    greeting: string;
+    role_label?: string;
+}
+
+interface AgentFormProps {
+    isOpen: boolean;
+    onClose: () => void;
+    onSaved: () => void;
+    agent?: Agent | null;
+    initialSection?: string;
+    onDirtyChange?: (dirty: boolean) => void;
+    onSavingChange?: (saving: boolean) => void;
+}
+
+const slugify = (name: string): string =>
+    name.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+
+const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, initialSection = 'general', onDirtyChange, onSavingChange }) => {
+    const isNew = !agent;
+    const [section, setSection] = useState(initialSection);
+    const [appearance, setAppearance] = useState<AgentAppearance>({});
+    const [readingImage, setReadingImage] = useState(false);
+    const [initialized, setInitialized] = useState(false);
+    const [baseline, setBaseline] = useState<string | null>(null);
+    const initialPayload = useRef<Record<string, unknown>>({});
+    const [saveError, setSaveError] = useState('');
+
+    const [displayName, setDisplayName] = useState('');
+    const [slug, setSlug] = useState('');
+    const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
+    const [voice, setVoice] = useState('');
+    const [audioProfile, setAudioProfile] = useState('');
+    const [extension, setExtension] = useState('');
+    const [roleLabel, setRoleLabel] = useState('');
+    const [greeting, setGreeting] = useState('');
+    const [prompt, setPrompt] = useState('');
+    const [notes, setNotes] = useState('');
+    const [isActive, setIsActive] = useState(1);
+    const [emailRecipient, setEmailRecipient] = useState('');
+    const [emailFrom, setEmailFrom] = useState('');
+    // Tri-state as a select value: '' = inherit (null), 'enabled' = true, 'disabled' = false.
+    const [emailEnabled, setEmailEnabled] = useState('');
+
+    // Tool/engine config — single source of truth, round-tripped losslessly via the helper.
+    const [toolState, setToolState] = useState<AgentToolState>(() => parseAgentConfig(null));
+
+    // Tool catalog (for the picker) + engine option sources.
+    const [catalog, setCatalog] = useState<ToolDef[]>([]);
+    const [catalogLoading, setCatalogLoading] = useState(true);
+    const [catalogError, setCatalogError] = useState(false);
+    const [disabledTools, setDisabledTools] = useState<Set<string>>(new Set());
+    const [transferDestinations, setTransferDestinations] = useState<TransferDestination[]>([]);
+    const [completionGlobalDefault, setCompletionGlobalDefault] = useState("hangup");
+    const [fallbackTransferEnabled, setFallbackTransferEnabled] = useState(false);
+    const [googleCalendars, setGoogleCalendars] = useState<AgentResourceOption[]>([]);
+    const [microsoftAccounts, setMicrosoftAccounts] = useState<AgentResourceOption[]>([]);
+    const [calendlyAppointments, setCalendlyAppointments] = useState<AgentResourceOption[]>([]);
+    const [voicemailMailboxes, setVoicemailMailboxes] = useState<AgentResourceOption[]>([]);
+    // Tool-reference highlighting for the prompt: detect every catalog tool name,
+    // colour-code by in-call status for this agent.
+    const knownToolNames = useMemo(() => catalog.map((t) => t.name), [catalog]);
+    const toolStatusMap = useMemo(() => {
+        // Accept legacy aliases (e.g. a stored 'transfer' → catalog 'blind_transfer').
+        const inCallCanon = new Set([...toolState.inCallTools, ...toolState.inCallHttpTools].map(canonicalToolName));
+        const map: Record<string, ToolStatus> = {};
+        for (const t of catalog) {
+            const checked = isToolChecked(toolState, t) || inCallCanon.has(t.name);
+            map[t.name] = phaseOf(t) !== 'in_call'
+                ? 'unavailable'
+                : disabledTools.has(t.name)
+                    ? 'unavailable'
+                    : !checked
+                        ? 'unavailable'
+                        : t.is_global ? 'global' : 'context';
+        }
+        return map;
+    }, [catalog, toolState, disabledTools]);
+    const [providersRaw, setProvidersRaw] = useState<Record<string, unknown>>({});
+    const [pipelinesRaw, setPipelinesRaw] = useState<Record<string, unknown>>({});
+    const [availableProfiles, setAvailableProfiles] = useState<string[]>([]);
+    const [voiceMeta, setVoiceMeta] = useState<ProviderVoiceMeta[] | null>(null);
+
+    // Templates (create only)
+    const [templates, setTemplates] = useState<AgentTemplate[]>([]);
+    const [selectedTemplate, setSelectedTemplate] = useState('');
+
+    const [saving, setSaving] = useState(false);
+
+    useEffect(() => {
+        if (!isOpen) return;
+        loadConfig();
+        loadCatalog();
+        loadVoiceMeta();
+        if (isNew) loadTemplates();
+    }, [isOpen, isNew]);
+
+    useEffect(() => {
+        if (!isOpen) return;
+        setAppearance({ avatar_preset: agent?.avatar_preset || 'male', avatar_image: agent?.avatar_image || null });
+        setInitialized(true);
+        if (agent) {
+            setDisplayName(agent.display_name);
+            setSlug(agent.slug);
+            setSlugManuallyEdited(false);
+            setVoice(agent.voice || '');
+            setAudioProfile(agent.audio_profile || '');
+            setExtension(agent.extension || '');
+            setRoleLabel(agent.role_label || '');
+            setGreeting(agent.greeting || '');
+            setPrompt(agent.prompt || '');
+            setNotes(agent.notes || '');
+            setIsActive(agent.is_active);
+            setEmailRecipient(agent.email_recipient || '');
+            setEmailFrom(agent.email_from || '');
+            setEmailEnabled(
+                agent.email_enabled == null ? '' : (agent.email_enabled ? 'enabled' : 'disabled'),
+            );
+            setToolState(parseAgentConfig(agent));
+        } else {
+            setDisplayName('');
+            setSlug('');
+            setSlugManuallyEdited(false);
+            setVoice('');
+            setAudioProfile('');
+            setExtension('');
+            setRoleLabel('');
+            setGreeting('Hi, how can I help you today?');
+            setPrompt('You are a helpful voice assistant.');
+            setNotes('');
+            setIsActive(1);
+            setEmailRecipient('');
+            setEmailFrom('');
+            setEmailEnabled('');
+            setToolState(parseAgentConfig(null));
+            setSelectedTemplate('');
+        }
+    }, [isOpen, agent]);
+
+    const loadConfig = async () => {
+        setFallbackTransferEnabled(false);
+        setTransferDestinations([]);
+        setGoogleCalendars([]);
+        setMicrosoftAccounts([]);
+        setVoicemailMailboxes([]);
+        try {
+            const res = await axios.get('/api/config/yaml');
+            if (res.data.yaml_error) return;
+            const parsed = yaml.load(res.data.content) as Record<string, unknown>;
+            if (!parsed) return;
+
+            const providersBlock = (parsed.providers as Record<string, unknown>) || {};
+            setProvidersRaw(providersBlock);
+            setPipelinesRaw((parsed.pipelines as Record<string, unknown>) || {});
+
+            const profilesBlock = (parsed.profiles as Record<string, unknown>) || {};
+            const profileNames = Object.entries(profilesBlock)
+                .filter(([k, v]) => k !== 'default' && !!v && typeof v === 'object' && !Array.isArray(v))
+                .map(([k]) => k)
+                .sort();
+            setAvailableProfiles(profileNames);
+
+            const toolsBlock = (parsed.tools as Record<string, unknown>) || {};
+            setFallbackTransferEnabled((toolsBlock.transfer as Record<string, unknown> | undefined)?.enabled !== false);
+            const transferBlock = (toolsBlock.transfer as Record<string, unknown>) || {};
+            const hangupBlock = (toolsBlock.hangup_call as Record<string, unknown>) || {};
+            const completion = (hangupBlock.completion as Record<string, unknown>) || {};
+            setCompletionGlobalDefault(String(completion.default_next_step || 'hangup'));
+            const completionKeys = Array.isArray(completion.destination_keys) ? completion.destination_keys : [];
+            setTransferDestinations(transferDestinationsFromConfig(transferBlock.destinations).map(destination => ({
+                ...destination, completionAllowed: hangupBlock.enabled !== false && transferBlock.enabled !== false && completionKeys.includes(destination.key),
+            })));
+
+            const asRecord = (value: unknown): Record<string, unknown> =>
+                value && typeof value === 'object' && !Array.isArray(value)
+                    ? value as Record<string, unknown> : {};
+            const resourceOptions = (
+                inventory: Record<string, unknown>,
+                detailFields: string[],
+            ): AgentResourceOption[] => Object.entries(inventory).map(([key, raw]) => {
+                const item = asRecord(raw);
+                const detail = detailFields
+                    .map(field => String(item[field] || '').trim())
+                    .filter(Boolean)
+                    .join(' · ');
+                return {
+                    key,
+                    label: String(item.name || item.label || key),
+                    detail,
+                };
+            });
+
+            const google = asRecord(toolsBlock.google_calendar);
+            const googleInventory = asRecord(google.calendars);
+            setGoogleCalendars(Object.keys(googleInventory).length
+                ? resourceOptions(googleInventory, ['calendar_id', 'timezone'])
+                : (google.calendar_id || google.credentials_path
+                    ? [{ key: 'default', label: 'Default', detail: String(google.calendar_id || '') }]
+                    : []));
+
+            const microsoft = asRecord(toolsBlock.microsoft_calendar);
+            setCalendlyAppointments(resourceOptions(asRecord(asRecord(toolsBlock.calendly_calendar).appointments), ['duration']));
+            const microsoftInventory = asRecord(microsoft.accounts);
+            setMicrosoftAccounts(Object.keys(microsoftInventory).length
+                ? resourceOptions(microsoftInventory, ['user_principal_name', 'calendar_id', 'timezone'])
+                : (microsoft.calendar_id || microsoft.user_principal_name || microsoft.token_cache_path
+                    ? [{
+                        key: 'default',
+                        label: 'Default',
+                        detail: String(microsoft.user_principal_name || microsoft.calendar_id || ''),
+                    }]
+                    : []));
+
+            const voicemail = asRecord(toolsBlock.leave_voicemail);
+            const mailboxInventory = asRecord(voicemail.mailboxes);
+            setVoicemailMailboxes(Object.keys(mailboxInventory).length
+                ? resourceOptions(mailboxInventory, ['extension'])
+                : (voicemail.extension
+                    ? [{ key: 'default', label: 'Default', detail: String(voicemail.extension) }]
+                    : []));
+
+            // Tools disabled in YAML (e.g. tools.google_calendar.enabled: false) are
+            // rejected at runtime even if an agent lists them — mark them unavailable.
+            const disabled = new Set<string>();
+            const collectDisabled = (block: unknown) => {
+                if (block && typeof block === 'object') {
+                    for (const [name, cfg] of Object.entries(block as Record<string, unknown>)) {
+                        if (cfg && typeof cfg === 'object' && (cfg as { enabled?: unknown }).enabled === false) {
+                            disabled.add(canonicalToolName(name));
+                        }
+                    }
+                }
+            };
+            collectDisabled(parsed.tools);
+            collectDisabled((parsed as Record<string, unknown>).in_call_tools);
+            setDisabledTools(disabled);
+        } catch {
+            // Non-blocking: dropdowns degrade gracefully to free-text
+        }
+    };
+
+    const loadVoiceMeta = async () => {
+        try {
+            const res = await axios.get('/api/config/providers/meta');
+            const providers = Array.isArray(res.data?.providers) ? res.data.providers : null;
+            setVoiceMeta(providers);
+        } catch {
+            setVoiceMeta(null); // Voice control degrades to free text
+        }
+    };
+
+    const loadCatalog = async () => {
+        setCatalogLoading(true);
+        try {
+            const res = await axios.get('/api/tools/catalog');
+            const tools = Array.isArray(res.data?.tools) ? res.data.tools : [];
+            setCatalog(tools);
+            setCatalogError(false);
+        } catch {
+            setCatalog([]);
+            setCatalogError(true);
+        } finally {
+            setCatalogLoading(false);
+        }
+    };
+
+    const loadTemplates = async () => {
+        try {
+            const res = await axios.get('/api/agents/templates');
+            setTemplates(Array.isArray(res.data) ? res.data : []);
+        } catch {
+            setTemplates([]);
+        }
+    };
+
+    const handleDisplayNameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const val = e.target.value;
+        setDisplayName(val);
+        if (!slugManuallyEdited) {
+            setSlug(slugify(val));
+        }
+    };
+
+    const handleSlugChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+        setSlug(e.target.value);
+        setSlugManuallyEdited(true);
+    };
+
+    const handleTemplateSelect = (e: React.ChangeEvent<HTMLSelectElement>) => {
+        const id = e.target.value;
+        setSelectedTemplate(id);
+        if (!id) return;
+        const tpl = templates.find((t) => t.id === id);
+        if (!tpl) return;
+        setPrompt(tpl.prompt);
+        setGreeting(tpl.greeting);
+        if (tpl.role_label) setRoleLabel(tpl.role_label);
+    };
+
+    const handleSubmit = async () => {
+        if (!displayName.trim()) { toast.error('Display name is required'); return; }
+        if (isNew && !slug.trim()) { toast.error('Slug is required'); return; }
+        if (!toolState.provider && !toolState.pipeline) {
+            toast.error('Choose an AI engine (a provider or a pipeline)'); return;
+        }
+        const baseBody = buildPayload();
+        const changed = Object.fromEntries(Object.entries(baseBody).filter(
+            ([key, value]) => JSON.stringify(value) !== JSON.stringify(initialPayload.current[key]),
+        ));
+        const fallbackChanged = isNew || 'extra_json' in changed || 'tool_configs_json' in changed;
+        const timeoutAction = noInputString('timeout_action') || 'hangup';
+        if (fallbackChanged && !['hangup', 'transfer'].includes(timeoutAction)) {
+            toast.error('Choose a supported inbound timeout action'); return;
+        }
+        if (fallbackChanged && timeoutAction === 'transfer' && (!fallbackTransferEnabled || !fallbackDestinations.some(
+            destination => destination.key === noInputString('fallback_destination'),
+        ))) {
+            toast.error('Choose an available fallback destination within this Agent’s transfer scope'); return;
+        }
+        if (fallbackChanged && noInputString('transfer_message').trim().length > 500) {
+            toast.error('Keep the transfer message within 500 characters'); return;
+        }
+        if (
+            toolState.hangupMarkerStrategy !== 'inherit'
+            && !toolState.hangupEndCallMarkers.some((marker) => marker.trim())
+        ) {
+            toast.error('Add at least one end-call marker or select Inherit global'); return;
+        }
+
+        setSaveError('');
+        setSaving(true);
+        onSavingChange?.(true);
+        try {
+            if (isNew) {
+                await axios.post('/api/agents', { ...baseBody, slug: slug.trim() });
+                toast.success('Agent created');
+            } else {
+                if (Object.keys(changed).length) await axios.patch(`/api/agents/${agent!.slug}`, changed);
+                toast.success('Agent saved');
+            }
+            onSaved();
+        } catch (e: unknown) {
+            const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+            const message = typeof detail === 'string' ? detail : 'Save failed. Check the selected image and settings, then try again.';
+            setSaveError(message);
+            toast.error(message);
+        } finally {
+            setSaving(false);
+            onSavingChange?.(false);
+        }
+    };
+
+    const engineOptions = [
+        { value: '', label: '— select provider or pipeline —' },
+        ...Object.keys(pipelinesRaw).sort().map((name) => ({
+            value: `pipeline:${name}`, label: `[Pipeline] ${name}`,
+        })),
+        ...Object.entries(providersRaw)
+            .sort(([a], [b]) => a.localeCompare(b))
+            .filter(([name, p]) => isFullAgentProvider(p, name))
+            .filter(([name, p]) => (p as Record<string, unknown>).enabled !== false || toolState.provider === name)
+            .map(([name]) => ({ value: `provider:${name}`, label: `[Provider] ${name}` })),
+    ];
+
+    const engineValue = toolState.pipeline
+        ? `pipeline:${toolState.pipeline}`
+        : (toolState.provider ? `provider:${toolState.provider}` : '');
+
+    const handleEngineChange = (raw: string) => {
+        if (!raw) setToolState((s) => ({ ...s, provider: '', pipeline: '' }));
+        else if (raw.startsWith('pipeline:')) setToolState((s) => ({ ...s, pipeline: raw.slice('pipeline:'.length), provider: '' }));
+        else if (raw.startsWith('provider:')) setToolState((s) => ({ ...s, provider: raw.slice('provider:'.length), pipeline: '' }));
+    };
+
+    const updateNoInputOverride = (key: string, value: unknown) => {
+        setToolState((state) => {
+            const next = { ...state.noInput };
+            if (value === '' || value === undefined) delete next[key];
+            else next[key] = value;
+            return { ...state, noInput: next };
+        });
+    };
+
+    const updateNoInputNumberOverride = (
+        key: 'initial_timeout_sec' | 'grace_timeout_sec' | 'max_check_ins',
+        raw: string,
+        minimum: number,
+        maximum: number,
+        integerOnly = false,
+    ) => {
+        if (raw === '') {
+            updateNoInputOverride(key, '');
+            return;
+        }
+        const value = Number(raw);
+        if (!Number.isFinite(value) || value < minimum || value > maximum || (integerOnly && !Number.isInteger(value))) {
+            return;
+        }
+        updateNoInputOverride(key, value);
+    };
+
+    const noInputNumber = (key: string): number | '' =>
+        typeof toolState.noInput[key] === 'number' ? (toolState.noInput[key] as number) : '';
+
+    const noInputString = (key: string): string =>
+        typeof toolState.noInput[key] === 'string' ? (toolState.noInput[key] as string) : '';
+    const fallbackDestinations = inactivityFallbackDestinations(
+        transferDestinations, toolState.transferDestinationPolicy, toolState.transferDestinationKeys,
+    );
+
+    const profileOptions = [
+        { value: '', label: '— default —' },
+        ...availableProfiles.map((p) => ({ value: p, label: p })),
+    ];
+
+    const templateOptions = [
+        { value: '', label: '— choose a template (optional) —' },
+        ...templates.map((t) => ({ value: t.id, label: t.display_name })),
+    ];
+
+    const buildPayload = (): Record<string, unknown> => {
+        const cfg = serializeAgentConfig(toolState);
+        const original = parseAgentConfig(agent);
+        const engineChanged = cfg.provider !== original.provider || toolState.pipeline !== original.pipeline;
+        const vc = voiceControlState(voiceMeta, engineValue, voice);
+        // An appearance-only save must never clear an existing provider voice.
+        const effectiveVoice = (isNew || engineChanged) && vc.control === 'disabled' ? null : (voice || null);
+        return {
+            display_name: displayName.trim(),
+            provider: cfg.provider,
+            voice: effectiveVoice,
+            avatar_preset: appearance.avatar_preset || 'male',
+            avatar_image: appearance.avatar_image || null,
+            audio_profile: audioProfile || null,
+            extension: extension || null,
+            role_label: roleLabel || null,
+            greeting: greeting || '',
+            prompt: prompt || '',
+            notes: notes || null,
+            tools_json: cfg.tools_json,
+            mcp_json: cfg.mcp_json,
+            extra_json: cfg.extra_json,
+            tool_configs_json: cfg.tool_configs_json,
+            hangup_policy_json: cfg.hangup_policy_json,
+            email_recipient: emailRecipient || null,
+            email_from: emailFrom || null,
+            // Tri-state: '' means inherit — send explicit null (PATCH clears the column),
+            // never false. 'enabled' -> true, 'disabled' -> false.
+            email_enabled: emailEnabled === '' ? null : emailEnabled === 'enabled',
+            ...(!isNew ? { is_active: isActive } : {}),
+        };
+    };
+    const snapshot = JSON.stringify({ displayName, slug, voice, audioProfile, extension, roleLabel,
+        greeting, prompt, notes, isActive, emailRecipient, emailFrom, emailEnabled, toolState, appearance });
+    const payloadBuilder = useRef(buildPayload);
+    payloadBuilder.current = buildPayload;
+    useEffect(() => {
+        if (initialized && baseline === null) {
+            initialPayload.current = payloadBuilder.current();
+            setBaseline(snapshot);
+        }
+    }, [initialized, baseline, snapshot]);
+    const dirty = baseline !== null && snapshot !== baseline;
+    useEffect(() => { onDirtyChange?.(dirty || readingImage); }, [dirty, readingImage, onDirtyChange]);
+    const sections = [
+        { id: 'general', label: 'General', description: 'Identity, appearance and voice' },
+        { id: 'conversation', label: 'Conversation', description: 'Greeting and instructions' },
+        { id: 'tools', label: 'Tools', description: 'Capabilities and access' },
+        { id: 'advanced', label: 'Advanced', description: 'Call behavior and overrides' },
+    ];
+
+    if (!isOpen) return null;
+    return (
+        <div className="mx-auto max-w-5xl space-y-6 pb-6">
+            <button type="button" onClick={onClose} disabled={saving}
+                className="inline-flex min-h-11 items-center gap-2 text-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+                <ArrowLeft className="h-4 w-4" /> Back to agents
+            </button>
+            <div>
+                <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">Agent settings</p>
+                <h1 className="mt-2 break-words text-3xl font-semibold tracking-tight">{isNew ? 'Create an agent' : agent?.display_name}</h1>
+                <p className="mt-2 text-sm text-muted-foreground">{isNew ? 'Set up the voice and capabilities for your next agent.' : 'Changes apply to new calls after saving.'}</p>
+            </div>
+            <div className="flex flex-wrap gap-2 border-b border-border pb-3" aria-label="Settings sections">
+                {sections.map(item => <button key={item.id} type="button" onClick={() => setSection(item.id)}
+                    aria-current={section === item.id ? 'page' : undefined}
+                    className={`min-h-11 rounded-lg px-4 py-2 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring ${section === item.id ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-accent hover:text-foreground'}`}>
+                    {item.label}
+                </button>)}
+            </div>
+            {saveError && <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">{saveError}</div>}
+            <fieldset disabled={saving} className="min-w-0 rounded-xl border border-border bg-card p-4 sm:p-6 space-y-6 disabled:opacity-70">
+                <div><h2 className="text-lg font-semibold">{sections.find(item => item.id === section)?.label}</h2>
+                    <p className="mt-1 text-sm text-muted-foreground">{sections.find(item => item.id === section)?.description}</p></div>
+                <section hidden={section !== 'general'} className="space-y-5" aria-label="General settings">
+                    <AgentAvatarPicker value={appearance} onChange={setAppearance} onBusyChange={setReadingImage} />
+                {/* Template picker — create only */}
+                {isNew && templates.length > 0 && (
+                    <FormSelect
+                        id="agent-template"
+                        label="Start from template"
+                        options={templateOptions}
+                        value={selectedTemplate}
+                        onChange={handleTemplateSelect}
+                    />
+                )}
+
+                <FormInput
+                    id="agent-display-name"
+                    label="Display Name"
+                    value={displayName}
+                    onChange={handleDisplayNameChange}
+                    placeholder="e.g. Receptionist"
+                    required
+                />
+
+                {isNew && (
+                    <div className="mb-4">
+                        <div className="flex items-center gap-1.5 mb-1.5">
+                            <label htmlFor="agent-slug" className="block text-sm font-medium">
+                                Slug
+                            </label>
+                            <HelpTooltip content="Unique identifier used in dialplan and API. Auto-generated from display name; cannot be changed after creation." />
+                        </div>
+                        <input
+                            id="agent-slug"
+                            value={slug}
+                            onChange={handleSlugChange}
+                            placeholder="e.g. receptionist"
+                            className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                        />
+                        <p className="text-xs text-muted-foreground mt-1">Lowercase letters, digits, and underscores only.</p>
+                    </div>
+                )}
+
+                <FormSelect
+                    id="agent-engine"
+                    label="AI Engine"
+                    options={engineOptions}
+                    value={engineValue}
+                    onChange={(e) => handleEngineChange(e.target.value)}
+                    tooltip="Choose a monolithic provider or a modular pipeline. They are mutually exclusive — picking one clears the other."
+                />
+
+                {(() => {
+                    const vc = voiceControlState(voiceMeta, engineValue, voice);
+                    const inputClass = "flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+                    return (
+                        <div className="mb-4">
+                            <div className="flex items-center gap-1.5 mb-1.5">
+                                <label htmlFor="agent-voice" className="block text-sm font-medium">
+                                    {toolState.provider && vc.control !== 'disabled'
+                                        ? `Voice for ${toolState.provider}` : 'Voice'}
+                                </label>
+                                <HelpTooltip content="Choose a voice for the selected AI Engine. Leave empty to use its default. When a call is routed to Grok, a voice recognized as belonging to another provider falls back to the Grok instance’s default." />
+                            </div>
+                            {vc.control === 'select' && (
+                                <select
+                                    id="agent-voice"
+                                    value={voice}
+                                    onChange={(e) => setVoice(e.target.value)}
+                                    className={inputClass}
+                                >
+                                    {vc.options.map((o) => (
+                                        <option key={o.id || '__default'} value={o.id}>{o.label}</option>
+                                    ))}
+                                </select>
+                            )}
+                            {vc.control === 'combo' && (
+                                <>
+                                    <input
+                                        id="agent-voice"
+                                        value={voice}
+                                        onChange={(e) => setVoice(e.target.value)}
+                                        placeholder="— provider default —"
+                                        list="agent-voice-options"
+                                        className={inputClass}
+                                    />
+                                    <datalist id="agent-voice-options">
+                                        {vc.options.map((o) => (
+                                            <option key={o.id} value={o.id}>{o.label}</option>
+                                        ))}
+                                    </datalist>
+                                </>
+                            )}
+                            {vc.control === 'disabled' && (
+                                <input
+                                    id="agent-voice"
+                                    value=""
+                                    disabled
+                                    placeholder={vc.note}
+                                    className={`${inputClass} opacity-60 cursor-not-allowed`}
+                                />
+                            )}
+                            {vc.control !== 'disabled' && vc.note && (
+                                <p className="text-xs text-muted-foreground mt-1">{vc.note}</p>
+                            )}
+                            {vc.unrecognized && (
+                                <p className="text-xs text-amber-600 dark:text-amber-500 mt-1">
+                                    {vc.unrecognizedFailsClosed
+                                        ? 'This saved Deepgram voice is not in the supported Deepgram catalog. It is preserved for review, but calls will fail until you select a supported voice or clear the override after confirming the provider default matches.'
+                                        : 'This voice is not in the provider catalog — calls will fall back to its default voice until you pick a valid one.'}
+                                </p>
+                            )}
+                            {vc.familyMismatch && <p className="text-xs text-red-600 dark:text-red-500 mt-1" role="alert">This saved voice does not match the provider TTS API version (Aura v1 or Flux v2). It is preserved for review, but calls will fail until you select a matching voice or clear the override.</p>}
+                            {vc.languageMismatch && (
+                                <p
+                                    className="text-xs text-red-600 dark:text-red-500 mt-1"
+                                    role="alert"
+                                >
+                                    This saved Deepgram voice does not match the provider Agent
+                                    Language ({vc.requiredLanguage}). It is preserved for review,
+                                    but calls will fail until you select a matching voice or clear
+                                    the override after confirming the provider default matches.
+                                </p>
+                            )}
+                        </div>
+                    );
+                })()}
+
+                <FormSelect
+                    id="agent-audio-profile"
+                    label="Audio Profile"
+                    options={profileOptions}
+                    value={audioProfile}
+                    onChange={(e) => setAudioProfile(e.target.value)}
+                    tooltip="Audio codec/transport profile. Leave blank to use the system default."
+                />
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <FormInput
+                        id="agent-extension"
+                        label="Extension"
+                        value={extension}
+                        onChange={(e) => setExtension(e.target.value)}
+                        placeholder="e.g. 100"
+                        tooltip="Dialplan extension that routes to this agent (informational)."
+                    />
+                    <FormInput
+                        id="agent-role-label"
+                        label="Role Label"
+                        value={roleLabel}
+                        onChange={(e) => setRoleLabel(e.target.value)}
+                        placeholder="e.g. Receptionist"
+                        tooltip="Human-readable role shown on the card."
+                    />
+                </div>
+
+                <div className="mb-4">
+                    <FormLabel htmlFor="agent-notes" tooltip="Internal notes about this agent — not used at runtime.">
+                        Notes
+                    </FormLabel>
+                    <textarea
+                        id="agent-notes"
+                        value={notes}
+                        onChange={(e) => setNotes(e.target.value)}
+                        rows={3}
+                        placeholder="Internal notes about this agent…"
+                        className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-y"
+                    />
+                </div>
+
+                {!isNew && (
+                    <div className="mb-4 flex items-center justify-between p-3 border border-border rounded-lg bg-card/50">
+                        <div>
+                            <p className="text-sm font-medium">Active</p>
+                            <p className="text-xs text-muted-foreground">Inactive agents are excluded from call routing.</p>
+                        </div>
+                        <label className="relative inline-flex items-center cursor-pointer">
+                            <input
+                                type="checkbox"
+                                aria-label="Agent active"
+                                className="sr-only peer"
+                                checked={isActive === 1}
+                                onChange={(e) => setIsActive(e.target.checked ? 1 : 0)}
+                            />
+                            <div className="w-9 h-5 bg-muted peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-ring rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-background after:border-border after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary"></div>
+                        </label>
+                    </div>
+                )}
+
+
+                </section>
+                <section hidden={section !== 'conversation'} className="space-y-5" aria-label="Conversation settings">
+                <div className="mb-4">
+                    <FormLabel htmlFor="agent-greeting" tooltip="First words the agent speaks when a call connects. Use {caller_name} for the caller's name.">
+                        Greeting
+                    </FormLabel>
+                    <p className="text-xs text-muted-foreground">This text is visible in configuration. Keep credentials in dedicated credential fields.</p>
+                    <input
+                        id="agent-greeting"
+                        value={greeting}
+                        onChange={(e) => setGreeting(e.target.value)}
+                        placeholder="Hi, how can I help you today?"
+                        className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    />
+                </div>
+
+                <div className="mb-4 border border-border rounded-lg bg-card/50 p-3">
+                    <div className="flex items-center justify-between gap-4">
+                        <div>
+                            <div className="flex items-center gap-1.5">
+                                <label htmlFor="agent-connection-audio-enabled" className="text-sm font-medium">
+                                    Play ringback while connecting
+                                </label>
+                                <HelpTooltip content="Plays caller-only audio after answer while the selected provider or pipeline initializes, then stops it when the greeting audio is ready. It is not sent to the AI audio leg." />
+                            </div>
+                            <p className="text-xs text-muted-foreground mt-1">
+                                Avoids silent wait time during provider and pipeline startup.
+                            </p>
+                        </div>
+                        <label className="relative inline-flex items-center cursor-pointer">
+                            <input
+                                id="agent-connection-audio-enabled"
+                                type="checkbox"
+                                className="sr-only peer"
+                                checked={Boolean(toolState.connectionAudio)}
+                                onChange={(e) => setToolState((s) => ({
+                                    ...s,
+                                    connectionAudio: e.target.checked ? (s.connectionAudio || 'tone:ring') : '',
+                                }))}
+                            />
+                            <div className="w-9 h-5 bg-muted peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-ring rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-background after:border-border after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary"></div>
+                        </label>
+                    </div>
+                    {toolState.connectionAudio && (
+                        <div className="mt-3">
+                            <FormInput
+                                id="agent-connection-audio-uri"
+                                label="Connection audio URI"
+                                value={toolState.connectionAudio}
+                                onChange={(e) => setToolState((s) => ({ ...s, connectionAudio: e.target.value }))}
+                                placeholder="tone:ring"
+                                tooltip="Asterisk ARI media URI. tone:ring repeats until the greeting starts. You can also use a local sound such as sound:custom/please-wait or add a tone zone, for example tone:ring;tonezone=fr."
+                            />
+                        </div>
+                    )}
+                </div>
+
+                <div className="mb-4">
+                    <FormLabel htmlFor="agent-prompt" tooltip="System prompt passed to the LLM. Use {company} as a placeholder for the business name.">
+                        Prompt
+                    </FormLabel>
+                    <p className="text-xs text-muted-foreground">This text is visible in configuration. Keep credentials in dedicated credential fields.</p>
+                    <PromptToolHighlight
+                        id="agent-prompt"
+                        value={prompt}
+                        onChange={setPrompt}
+                        knownNames={knownToolNames}
+                        statusMap={toolStatusMap}
+                        rows={6}
+                        placeholder="You are a helpful voice assistant…"
+                    />
+                </div>
+
+
+                </section>
+                <section hidden={section !== 'tools'} className="space-y-5" aria-label="Tool settings">
+                {catalogLoading ? <div role="status" aria-label="Loading tools" className="rounded-lg border border-border bg-muted/20 p-4 text-sm text-muted-foreground">
+                    Loading tools and selections…
+                </div> : <AgentToolPicker
+                    catalog={catalog}
+                    catalogError={catalogError}
+                    state={toolState}
+                    onChange={setToolState}
+                    transferDestinations={transferDestinations}
+                    completionGlobalDefault={completionGlobalDefault}
+                    googleCalendars={googleCalendars}
+                    microsoftAccounts={microsoftAccounts}
+                    calendlyAppointments={calendlyAppointments}
+                    voicemailMailboxes={voicemailMailboxes}
+                />}
+
+
+                </section>
+                <section hidden={section !== 'advanced'} className="space-y-5" aria-label="Advanced settings">
+                <details
+                    className="mb-4 border border-border rounded-lg bg-card/50"
+                >
+                    <summary className="cursor-pointer px-3 py-3 text-sm font-medium">
+                        Caller Inactivity Overrides
+                    </summary>
+                    <div className="px-3 pb-3 pt-1 space-y-4 border-t border-border">
+                        <p className="text-xs text-muted-foreground">
+                            Inbound calls inherit the global 30-second watchdog. Outbound calls stay disabled until this agent explicitly opts in.
+                        </p>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <FormSelect
+                                id="agent-no-input-enabled"
+                                label="Watchdog"
+                                options={[
+                                    { value: '', label: 'Inherit global setting' },
+                                    { value: 'enabled', label: 'Enabled for this agent' },
+                                    { value: 'disabled', label: 'Disabled for this agent' },
+                                ]}
+                                value={toolState.noInput.enabled === true ? 'enabled' : toolState.noInput.enabled === false ? 'disabled' : ''}
+                                onChange={(e) => updateNoInputOverride('enabled', e.target.value === '' ? '' : e.target.value === 'enabled')}
+                                tooltip="Overrides the global caller inactivity policy for this agent."
+                            />
+                            <FormSelect
+                                id="agent-no-input-outbound"
+                                label="Outbound Calls"
+                                options={[
+                                    { value: 'disabled', label: 'Disabled (default)' },
+                                    { value: 'enabled', label: 'Enable for this agent' },
+                                ]}
+                                value={toolState.noInput.outbound_enabled === true ? 'enabled' : 'disabled'}
+                                onChange={(e) => updateNoInputOverride('outbound_enabled', e.target.value === 'enabled' ? true : '')}
+                                tooltip="Outbound campaigns never inherit this globally. This agent must explicitly enable the watchdog."
+                            />
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                            <FormInput
+                                id="agent-no-input-initial"
+                                label="Initial Silence (sec)"
+                                type="number"
+                                min="1"
+                                max="3600"
+                                value={noInputNumber('initial_timeout_sec')}
+                                placeholder="Inherit: 30"
+                                onChange={(e) => updateNoInputNumberOverride('initial_timeout_sec', e.target.value, 1, 3600)}
+                            />
+                            <FormInput
+                                id="agent-no-input-grace"
+                                label="Reply Grace (sec)"
+                                type="number"
+                                min="1"
+                                max="3600"
+                                value={noInputNumber('grace_timeout_sec')}
+                                placeholder="Inherit: 15"
+                                onChange={(e) => updateNoInputNumberOverride('grace_timeout_sec', e.target.value, 1, 3600)}
+                            />
+                            <FormInput
+                                id="agent-no-input-attempts"
+                                label="Check-In Attempts"
+                                type="number"
+                                min="0"
+                                max="10"
+                                step="1"
+                                value={noInputNumber('max_check_ins')}
+                                placeholder="Inherit: 1"
+                                onChange={(e) => updateNoInputNumberOverride('max_check_ins', e.target.value, 0, 10, true)}
+                            />
+                        </div>
+
+                        <FormInput
+                            id="agent-no-input-check-in"
+                            label="Check-In Message"
+                            value={noInputString('check_in_message')}
+                            placeholder="Inherit: Are you still there?"
+                            onChange={(e) => updateNoInputOverride('check_in_message', e.target.value)}
+                            tooltip="Spoken through the selected provider or pipeline in this agent's configured voice."
+                        />
+                        <FormSelect
+                            id="agent-no-input-action"
+                            label="Inbound timeout action"
+                            value={noInputString('timeout_action') || 'hangup'}
+                            options={[
+                                { value: 'hangup', label: 'Hang up (default)' },
+                                { value: 'transfer', label: 'Transfer to destination' },
+                                ...(!['', 'hangup', 'transfer'].includes(noInputString('timeout_action'))
+                                    ? [{ value: noInputString('timeout_action'), label: 'Unsupported saved action — choose an option' }] : []),
+                            ]}
+                            onChange={e => updateNoInputOverride('timeout_action', e.target.value)}
+                            tooltip="Runs after the check-ins and reply grace are exhausted. Applies to inbound calls only; outbound inactivity behavior is unchanged. Saved changes apply to new calls."
+                        />
+                        {noInputString('timeout_action') === 'transfer' ? <>
+                            <FormSelect
+                                id="agent-no-input-destination"
+                                label="Fallback destination"
+                                value={noInputString('fallback_destination')}
+                                options={[
+                                    { value: '', label: 'Choose a destination' },
+                                    ...fallbackDestinations.map(destination => ({ value: destination.key,
+                                        label: `${destination.description || destination.key} (${destination.type}: ${destination.target})` })),
+                                    ...(noInputString('fallback_destination') && !fallbackDestinations.some(d => d.key === noInputString('fallback_destination'))
+                                        ? [{ value: noInputString('fallback_destination'), label: `${noInputString('fallback_destination')} (unavailable or outside scope)` }] : []),
+                                ]}
+                                onChange={e => updateNoInputOverride('fallback_destination', e.target.value)}
+                                tooltip="Choose a configured extension, queue or ring group permitted by this Agent’s transfer destination policy. Configure destinations in Tools. This does not enable AI-invoked transfers."
+                            />
+                            {!fallbackTransferEnabled && <p role="alert" className="text-sm text-destructive">Enable the transfer service in Tools before saving a fallback.</p>}
+                            <FormInput
+                                id="agent-no-input-transfer-message"
+                                label="Transfer message"
+                                value={noInputString('transfer_message')}
+                                placeholder="I still can't hear you. I'll transfer your call now."
+                                onChange={e => updateNoInputOverride('transfer_message', e.target.value)}
+                                tooltip="Spoken before the inbound fallback transfer. Leave blank for the default. A rejected or unavailable destination ends the call; an uncertain handoff is protected from an automatic hangup."
+                            />
+                        </> : <FormInput
+                            id="agent-no-input-final"
+                            label="Final Message"
+                            value={noInputString('final_message')}
+                            placeholder="Inherit global final message"
+                            onChange={(e) => updateNoInputOverride('final_message', e.target.value)}
+                            tooltip="Spoken immediately before the engine ends an inactive call."
+                        />}
+                    </div>
+                </details>
+
+                <div className="mb-2">
+                    <FormInput
+                        id="agent-background-music"
+                        label="Background Music"
+                        value={toolState.backgroundMusic}
+                        onChange={(e) => setToolState((s) => ({ ...s, backgroundMusic: e.target.value }))}
+                        placeholder="e.g. jingle"
+                        tooltip="Asterisk music-on-hold class to play during the call. Leave blank for none."
+                    />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <FormInput
+                        id="agent-email-recipient"
+                        label="Email Recipient"
+                        value={emailRecipient}
+                        onChange={(e) => setEmailRecipient(e.target.value)}
+                        placeholder="e.g. ops@example.com"
+                        tooltip="Email address that receives this agent's call summaries. Overrides the global/per-context recipient. Leave blank to inherit."
+                    />
+                    <FormInput
+                        id="agent-email-from"
+                        label="Email From Address"
+                        value={emailFrom}
+                        onChange={(e) => setEmailFrom(e.target.value)}
+                        placeholder="e.g. ava@example.com"
+                        tooltip="From address for this agent's call-summary emails. Leave blank to inherit the global/per-context setting."
+                    />
+                </div>
+
+                <FormSelect
+                    id="agent-email-enabled"
+                    label="Email Summaries"
+                    options={[
+                        { value: '', label: 'Inherit' },
+                        { value: 'enabled', label: 'Enabled' },
+                        { value: 'disabled', label: 'Disabled' },
+                    ]}
+                    value={emailEnabled}
+                    onChange={(e) => setEmailEnabled(e.target.value)}
+                    tooltip="Whether this agent sends call-summary emails. 'Inherit' uses the global/per-context setting; 'Enabled'/'Disabled' override it for this agent."
+                />
+
+                <details className="mt-4 border border-border rounded-lg bg-card/50">
+                    <summary className="cursor-pointer px-3 py-3 text-sm font-medium">
+                        Hangup Guardrail Markers
+                    </summary>
+                    <div className="px-3 pb-3 pt-3 space-y-3 border-t border-border">
+                        <p className="text-xs text-muted-foreground">
+                            Configure end-call phrases for this Agent. The effective list is captured
+                            when a new call starts and is sent to Full Local as call-scoped state.
+                        </p>
+                        <FormSelect
+                            id="agent-hangup-marker-strategy"
+                            label="Marker Policy"
+                            options={[
+                                { value: 'inherit', label: 'Inherit global markers' },
+                                { value: 'extend', label: 'Extend global markers' },
+                                { value: 'replace', label: 'Replace global markers' },
+                            ]}
+                            value={toolState.hangupMarkerStrategy}
+                            onChange={(e) => setToolState((state) => ({
+                                ...state,
+                                hangupMarkerStrategy: e.target.value as AgentToolState['hangupMarkerStrategy'],
+                                hangupEndCallMarkers: e.target.value === 'inherit'
+                                    ? [] : state.hangupEndCallMarkers,
+                            }))}
+                            tooltip="Inherit keeps the global list. Extend adds Agent-specific phrases. Replace makes this Agent's list authoritative."
+                        />
+                        {toolState.hangupMarkerStrategy !== 'inherit' && (
+                            <div>
+                                <FormLabel
+                                    htmlFor="agent-hangup-end-call-markers"
+                                    tooltip="One literal phrase per line. Matching is case-insensitive."
+                                >
+                                    End-Call Markers
+                                </FormLabel>
+                                <textarea
+                                    id="agent-hangup-end-call-markers"
+                                    value={toolState.hangupEndCallMarkers.join('\n')}
+                                    onChange={(e) => setToolState((state) => ({
+                                        ...state,
+                                        hangupEndCallMarkers: e.target.value.split('\n'),
+                                    }))}
+                                    rows={6}
+                                    placeholder={'да\nнет\nдо свидания'}
+                                    className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-y"
+                                />
+                                {toolState.hangupEndCallMarkers.some((marker) =>
+                                    marker.trim() && marker.trim().split(/\s+/).length === 1
+                                ) && (
+                                    <p className="mt-2 text-xs text-amber-600 dark:text-amber-400">
+                                        Single-word markers such as “yes”, “no”, “да”, or “нет” are broad.
+                                        Use them only for Agents whose workflow treats that answer as terminal.
+                                    </p>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                </details>
+
+                </section>
+            </fieldset>
+            <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4 shadow-sm">
+                <p className="text-sm text-muted-foreground" role="status">{saving ? 'Saving…' : dirty ? 'Unsaved changes' : isNew ? 'Not created yet' : 'All changes saved'}</p>
+                <div className="flex gap-2">
+                    <button type="button" onClick={onClose} disabled={saving} className="min-h-11 rounded-lg border border-border px-4 text-sm font-medium hover:bg-accent disabled:opacity-50">Cancel</button>
+                    <button type="button" onClick={handleSubmit} disabled={saving || readingImage || !initialized}
+                        className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ring">
+                        <Save className="h-4 w-4" />{saving ? 'Saving…' : isNew ? 'Create agent' : 'Save changes'}
+                    </button>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+export default AgentForm;

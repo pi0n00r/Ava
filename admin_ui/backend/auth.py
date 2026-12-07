@@ -1,0 +1,364 @@
+import os
+import asyncio
+import logging
+import sqlite3
+from pathlib import Path
+import json
+import secrets
+from datetime import datetime, timedelta
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+from pydantic import BaseModel
+from passlib.context import CryptContext
+from jose import JWTError, jwt
+from services.fs import atomic_write_text
+from services.proxy_peer import raw_http_peer
+from services.login_throttle import LoginThrottle, client_address, login_label, known_login_origin, remember_login_origin, trusted_proxy_setting
+from settings import USERS_PATH
+
+# Paths exempt from the must_change_password 403 gate (router mounted at prefix="/api/auth" in main.py)
+_EXEMPT_PATHS = {"/api/auth/change-password", "/api/auth/me"}
+
+# Configuration
+DEFAULT_DEV_SECRET = "dev-secret-key-change-in-prod"
+PLACEHOLDER_SECRETS = {
+    "",
+    "change-me-please",
+    "changeme",
+    DEFAULT_DEV_SECRET,
+}
+
+_raw_secret = (os.getenv("JWT_SECRET", "") or "").strip()
+SECRET_KEY = _raw_secret or DEFAULT_DEV_SECRET
+USING_PLACEHOLDER_SECRET = SECRET_KEY in PLACEHOLDER_SECRETS
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours
+
+# Password hashing
+pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
+
+router = APIRouter()
+_pair_throttle = LoginThrottle()
+_username_throttle = LoginThrottle(max_failures=20, capacity=None)
+_unregistered_throttle = LoginThrottle(max_failures=20)
+_known_pair_throttle = LoginThrottle(capacity=None)
+_account_guards = tuple(asyncio.Lock() for _ in range(64))
+_export_throttle = LoginThrottle()
+# Serialize attempts from each origin across the asynchronous hash verification.
+_login_guards = tuple(asyncio.Lock() for _ in range(64))
+_export_guards = tuple(asyncio.Lock() for _ in range(64))
+_delay_login = asyncio.sleep
+_dummy_password_hash = pwd_context.hash(secrets.token_urlsafe())
+_address_throttle = LoginThrottle(max_failures=30)
+
+class Token(BaseModel):
+    access_token: str
+    token_type: str
+    must_change_password: bool = False
+
+class TokenData(BaseModel):
+    username: Optional[str] = None
+
+class User(BaseModel):
+    username: str
+    disabled: Optional[bool] = None
+    must_change_password: Optional[bool] = False
+
+class UserInDB(User):
+    hashed_password: str
+    must_change_password: Optional[bool] = False
+
+class ChangePasswordRequest(BaseModel):
+    old_password: str
+    new_password: str
+
+# --- Helper Functions ---
+
+def get_password_hash(password):
+    return pwd_context.hash(password)
+
+def verify_password(plain_password, hashed_password):
+    return pwd_context.verify(plain_password, hashed_password)
+
+# Durable, root-only copy of the one-time admin password (LOW-U2). Stdout/log
+# output can be rotated or forwarded away, locking the operator out; this file is
+# the recoverable copy. Lives next to users.json under config/ (a gitignored data dir).
+FIRST_RUN_PASSWORD_PATH = os.path.join(os.path.dirname(USERS_PATH), ".first-run-password")
+
+def _write_first_run_password_file(password: str) -> None:
+    """Write the one-time admin password to a 0600 file. Best-effort; never raises.
+
+    Only called on the first-run/rotation path, so the file exists only while a
+    one-time password is outstanding (the operator deletes it after changing it).
+    """
+    try:
+        # O_CREAT|O_TRUNC with mode 0o600 so the file is owner-only from creation.
+        # The mode arg is ignored for an existing file, so fchmod the fd to 0o600
+        # BEFORE writing — closing the window where an existing wider-perm file is
+        # truncated/written before perms are tightened. O_NOFOLLOW refuses to
+        # follow a symlink planted at the path.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(
+            FIRST_RUN_PASSWORD_PATH,
+            flags,
+            0o600,
+        )
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(
+                f"{password}\n"
+                "One-time admin password — change it at first login, then delete this file.\n"
+            )
+    except Exception:
+        # Stdout/log message remains the primary channel; the file is a bonus.
+        pass
+
+def ensure_default_user() -> "str | None":
+    """Create or rotate the initial admin user with a random one-time password.
+
+    Returns the plaintext password whenever it (re)generated one, else None.
+
+    Fresh install (no users.json):
+        Creates config/users.json atomically at mode 0o600 with a random
+        secrets.token_urlsafe(16) password and must_change_password=True.
+
+    Upgraded install (users.json exists but admin/admin still works):
+        Rotates the password to a new random value and sets must_change_password=True,
+        so legacy defaults cannot be exploited on upgraded installs.
+
+    Already secured (users.json exists and admin/admin does not verify):
+        Returns None — no action.
+    """
+    os.makedirs(os.path.dirname(USERS_PATH), exist_ok=True)
+
+    # --- Fresh install path: create atomically so concurrent first-run processes
+    # cannot race and the file lands at mode 0o600 in one syscall.
+    try:
+        fd = os.open(USERS_PATH, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        # File exists — fall through to the upgrade-rotation check below.
+        pass
+    else:
+        password = secrets.token_urlsafe(16)
+        users = {
+            "admin": {
+                "username": "admin",
+                "hashed_password": get_password_hash(password),
+                "disabled": False,
+                "must_change_password": True,
+            }
+        }
+        with os.fdopen(fd, "w") as f:
+            json.dump(users, f, indent=2)
+        _write_first_run_password_file(password)
+        return password
+
+    # --- Existing-file path: rotate if the legacy admin/admin default is still in place.
+    with open(USERS_PATH, "r") as f:
+        users = json.load(f)
+
+    admin = users.get("admin", {})
+    if admin and verify_password("admin", admin.get("hashed_password", "")):
+        # Legacy default still active — regenerate and save.
+        password = secrets.token_urlsafe(16)
+        admin["hashed_password"] = get_password_hash(password)
+        admin["must_change_password"] = True
+        users["admin"] = admin
+        with open(USERS_PATH, "w") as f:
+            json.dump(users, f, indent=2)
+        _write_first_run_password_file(password)
+        return password
+
+    return None
+
+
+def load_users():
+    """Load users from the users file.
+
+    If the file does not yet exist, ensure_default_user() must be called first
+    (main.py does this at startup). Callers that reach here before startup
+    completes get an empty dict, which causes a 401 rather than a crash.
+    """
+    if not os.path.exists(USERS_PATH):
+        return {}
+
+    with open(USERS_PATH, "r") as f:
+        return json.load(f)
+
+def save_users(users):
+    os.makedirs(os.path.dirname(USERS_PATH), exist_ok=True)
+    atomic_write_text(os.path.realpath(USERS_PATH), json.dumps(users, indent=2), preserve_owner=True)
+
+def get_user(username: str):
+    users = load_users()
+    if username in users:
+        user_dict = users[username]
+        return UserInDB(**user_dict)
+    return None
+
+def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
+    to_encode = data.copy()
+    if expires_delta:
+        expire = datetime.utcnow() + expires_delta
+    else:
+        expire = datetime.utcnow() + timedelta(minutes=15)
+    to_encode.update({"exp": expire, "jti": secrets.token_hex(16)})
+    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+    return encoded_jwt
+
+async def get_current_user(request: Request, token: str = Depends(oauth2_scheme)):
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        username: str = payload.get("sub")
+        if username is None:
+            raise credentials_exception
+        token_data = TokenData(username=username)
+    except JWTError:
+        raise credentials_exception
+
+    user = get_user(token_data.username)
+    if user is None:
+        raise credentials_exception
+
+    # 403 gate: block protected endpoints until the user changes their one-time password.
+    # _EXEMPT_PATHS allows the user to reach change-password and me to complete the rotation.
+    if user.must_change_password and request.url.path not in _EXEMPT_PATHS:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Password change required before using the API",
+        )
+
+    # Older sessions predate jti. Their validated claims still identify the
+    # session without using its bearer credential as a counter key.
+    request.state.password_budget_id = payload.get("jti") or json.dumps(payload, sort_keys=True)
+    return user
+
+# --- Routes ---
+
+def check_password_budget(retry_after: int) -> None:
+    if retry_after:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed attempts",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+def _verify_login(username: str, password: str):
+    user = get_user(username)
+    matched = verify_password(password, user.hashed_password if user else _dummy_password_hash)
+    return user, matched
+
+
+async def verify_session_password(request: Request, user: UserInDB, password: str, *, changing=False) -> None:
+    # The bearer dependency has verified this session. Keep a separate budget
+    # for password re-entry, including when the same account has two sessions.
+    session_id = request.state.password_budget_id
+    async with _export_guards[hash(session_id) % len(_export_guards)]:
+        check_password_budget(_export_throttle.retry_after(session_id))
+        if not await asyncio.to_thread(verify_password, password, user.hashed_password):
+            _export_throttle.record_failure(session_id)
+            if changing:
+                raise HTTPException(400, "Incorrect old password")
+            raise HTTPException(401, "Incorrect current password.", headers={"X-AVA-Reauthentication": "required"})
+        _export_throttle.record_success(session_id)
+
+
+async def verify_export_password(request: Request, user: UserInDB, password: str) -> None:
+    await verify_session_password(request, user, password)
+
+
+@router.post("/login", response_model=Token)
+async def login_for_access_token(request: Request, form_data: OAuth2PasswordRequestForm = Depends()):
+    username = form_data.username.lower()
+    address = client_address(raw_http_peer(request), ", ".join(request.headers.getlist("x-forwarded-for")),
+                             trusted_proxy_setting())
+    account_key = login_label(username)
+    address_key = login_label(address)
+    pair = (account_key, address_key)
+    origins = Path(USERS_PATH).with_name("login_origins.db")
+
+    try:
+        known = await asyncio.to_thread(known_login_origin, origins, username, address)
+    except (OSError, sqlite3.Error):
+        known = False
+
+    def check_origin_budget():
+        check_password_budget(max(
+            _pair_throttle.retry_after(pair, include_saturation=not known),
+            _address_throttle.retry_after(address_key, include_saturation=not known),
+            _known_pair_throttle.retry_after(pair) if known else 0,
+        ))
+        if not known:
+            check_password_budget(max(_username_throttle.retry_after(account_key),
+                                      _unregistered_throttle.retry_after(account_key, include_saturation=False)))
+
+    check_origin_budget()
+    count = max(_username_throttle.failure_count(account_key), _unregistered_throttle.failure_count(account_key))
+    if count >= 5 and not known:
+        await _delay_login(min(2.0, 0.125 * 2 ** (count - 5)))
+
+    async with _account_guards[hash(username) % len(_account_guards)], _login_guards[hash(address) % len(_login_guards)]:
+        check_origin_budget()
+        user, matched = await asyncio.to_thread(_verify_login, form_data.username, form_data.password)
+        if not user or not matched:
+            # Keep real account budgets outside the capped pool of arbitrary names.
+            (_username_throttle if user else _unregistered_throttle).record_failure(account_key)
+            (_known_pair_throttle if known else _pair_throttle).record_failure(pair)
+            _address_throttle.record_failure(address_key)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Incorrect username or password",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        _pair_throttle.record_success(pair)
+        _known_pair_throttle.record_success(pair)
+    try:
+        await asyncio.to_thread(remember_login_origin, origins, username, address)
+    except (OSError, sqlite3.Error):
+        logging.getLogger(__name__).warning("Could not remember a successful login origin")
+
+    # Check if user needs to change password
+    users = load_users()
+    user_dict = users.get(user.username, {})
+    must_change = user_dict.get("must_change_password", False)
+    
+    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    access_token = create_access_token(
+        data={"sub": user.username}, expires_delta=access_token_expires
+    )
+    return {"access_token": access_token, "token_type": "bearer", "must_change_password": must_change}
+
+@router.post("/change-password")
+async def change_password(
+    request: ChangePasswordRequest,
+    http_request: Request,
+    current_user: UserInDB = Depends(get_current_user)
+):
+    await verify_session_password(http_request, current_user, request.old_password, changing=True)
+    new_hash = await asyncio.to_thread(get_password_hash, request.new_password)
+    users = load_users()
+    user_dict = users.get(current_user.username)
+    if not user_dict:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user_dict["hashed_password"] != current_user.hashed_password:
+        raise HTTPException(status_code=409, detail="Password changed during this request")
+
+    # Update password and clear must_change_password flag
+    users[current_user.username]["hashed_password"] = new_hash
+    users[current_user.username]["must_change_password"] = False
+    save_users(users)
+    
+    return {"status": "success", "message": "Password updated successfully"}
+
+@router.get("/me", response_model=User)
+async def read_users_me(current_user: User = Depends(get_current_user)):
+    return current_user
