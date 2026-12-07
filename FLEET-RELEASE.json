@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "project": "Ava",
-  "release": "7.7.7",
+  "release": "7.8.0",
   "sourceCommit": "58b808d3357d74ccb59dddcfb8b35a66cbc5656b",
   "sourceTree": "9a9ed4c51e7ff03a0eed5422ca9c86f52f8e7738",
   "reconstructionBoundaryCommit": "ac59ca088cacd76d71291bf9bec6827c104f913f",
@@ -30,7 +30,7 @@
     "6cdcc07d00b75dd36e6ad5ac06f5605038256cce",
     "c0862007919a299bf758ea32f7547339bf7f82cc"
   ],
-  "status": "selective_7x_source_verified",
+  "status": "outbound_recode_review_in_progress",
   "withdrawnFleetFixes": [
     {
       "commit": "6ffb1218c532a62e385b23c419e6841ac9881fa1",
@@ -70,9 +70,6 @@
     "consent-playback log redaction"
   ],
   "excludedScopes": [
-    "new outbound post-answer/caller lifecycle stack",
-    "remote-PBX signed media and probe lifecycle stack",
-    "dependent lease-admission/schema changes",
     "new 8.x readiness and features",
     "unselected upstream v7.7.7 release and readiness changes"
   ],
@@ -138,5 +135,9 @@
         "Exclude new Prepare-for-8 documentation and topology-specific automatic expansion guidance."
       ]
     }
+  ],
+  "recodeBaseCommit": "c5dfe4f86d44ed3942b0ba102b9d8fe165aa8a53",
+  "recodeCommits": [
+    "8c5fedf113bc5b84b82d80355edd0e579506e685"
   ]
 }

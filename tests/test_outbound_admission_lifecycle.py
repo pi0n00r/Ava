@@ -34,10 +34,10 @@ def store(tmp_path, monkeypatch, clock):
     return OutboundStore(db_path=str(tmp_path / "history.db"))
 
 
-async def prepared(store):
+async def prepared(store, **overrides):
     campaign = await store.create_campaign({
         "name": "Synthetic admission", "voicemail_drop_enabled": False,
-        "timezone": "UTC", "daily_window_start_local": "09:00", "daily_window_end_local": "17:00",
+        "timezone": "UTC", "daily_window_start_local": "09:00", "daily_window_end_local": "17:00", **overrides,
     })
     await store.import_leads_csv(campaign["id"], b"phone_number\n1001\n")
     await store.set_campaign_status(campaign["id"], "running")
@@ -45,6 +45,7 @@ async def prepared(store):
     attempt = await store.create_attempt(campaign["id"], lead["id"])
     engine = Engine.__new__(Engine)
     engine.outbound_store = store
+    engine._outbound_last_dial_ts = {}
     engine._outbound_attempt_meta_by_attempt_id = {attempt: {"attempt_id": attempt}}
     engine._outbound_attempt_meta_by_channel_id = {}
     engine._outbound_extension_identity = "1000"
@@ -372,3 +373,122 @@ async def test_recode_route_edit_with_same_timestamp_blocks_prepared_dial(store,
     engine._outbound_choose_endpoint = delayed_endpoint
     await engine._outbound_originate_attempt(campaign, lead, attempt)
     engine.ari_client.originate_channel.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field,value", [("name", "Edited"), ("context_override", "support"),
+    ("agent_routing_method", "ai_context"), ("custom_vars_json", '{"purpose":"changed"}')])
+async def test_review_same_clock_lead_edit_blocks_prepared_dial(store, field, value):
+    engine, campaign, lead, attempt = await prepared(store)
+    async def endpoint(_):
+        with sqlite3.connect(store._db_path) as db:
+            db.execute(f"UPDATE outbound_leads SET {field}=? WHERE id=?", (value, lead["id"]))
+        return "Local/1001@synthetic"
+    engine._outbound_choose_endpoint = endpoint
+    await engine._outbound_originate_attempt(campaign, lead, attempt)
+    engine.ari_client.originate_channel.assert_not_awaited()
+    assert engine._outbound_last_dial_ts == {}
+    assert (await store.list_leads(campaign["id"]))["leads"][0]["state"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_review_lead_edit_before_attempt_creation_rejects_stale_snapshot(store):
+    engine, campaign, lead, attempt = await prepared(store)
+    await store.release_leased_lead(lead["id"], expected_lease_token=lead["lease_token"], attempt_id=attempt)
+    lead, = await store.lease_pending_leads(campaign["id"], limit=1)
+    revision = outbound_store.lead_call_revision(lead)
+    with sqlite3.connect(store._db_path) as db:
+        db.execute("UPDATE outbound_leads SET context_override='changed' WHERE id=?", (lead["id"],))
+    assert await store.create_attempt(campaign["id"], lead["id"],
+        expected_lead_revision=revision, expected_lease_token=lead["lease_token"]) is None
+    assert len((await store.list_attempts(campaign["id"]))["attempts"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_review_same_clock_consent_timeout_change_blocks_dial_and_start(store):
+    engine, campaign, lead, attempt = await prepared(store, consent_enabled=True, consent_media_uri="sound:consent")
+    with sqlite3.connect(store._db_path) as db:
+        db.execute("UPDATE outbound_campaigns SET consent_timeout_seconds=29 WHERE id=?", (campaign["id"],))
+    # Durable attempt binding works even without an optional caller snapshot.
+    assert not await store.mark_lead_dialing(lead["id"], attempt_id=attempt)
+    with pytest.raises(ValueError):
+        await store.set_campaign_status(campaign["id"], "running", expected_start_media=campaign)
+
+
+@pytest.mark.asyncio
+async def test_review_closed_preparation_lease_recovers_after_restart(store, clock):
+    engine, campaign, lead, attempt = await prepared(store)
+    await store.finish_attempt(attempt, outcome="no_answer")
+    assert await store.set_lead_state(lead["id"], state="failed", last_outcome="no_answer",
+        only_if_active=True, expected_attempt_id=attempt) is False
+    clock.current += timedelta(minutes=10)
+    restarted = OutboundStore(store._db_path)
+    receipt = await restarted.cleanup_stale_attempts_and_leads()
+    assert receipt["leads_repaired"] == 1
+    assert (await restarted.list_leads(campaign["id"]))["leads"][0]["state"] == "failed"
+    assert await restarted.lease_pending_leads(campaign["id"], limit=1) == []
+    assert await restarted.set_lead_state(lead["id"], state="failed", last_outcome="no_answer",
+        only_if_active=True, expected_attempt_id=attempt) is True
+
+
+@pytest.mark.asyncio
+async def test_review_uncertain_ari_dispatch_consumes_pacing_slot(store):
+    engine, campaign, lead, attempt = await prepared(store)
+    engine.ari_client.originate_channel.side_effect = asyncio.TimeoutError
+    with pytest.raises(asyncio.TimeoutError):
+        await engine._outbound_originate_attempt(campaign, lead, attempt)
+    assert engine._outbound_last_dial_ts[campaign["id"]] > 0
+
+
+@pytest.mark.asyncio
+async def test_review_stalled_final_env_read_releases_sqlite_writer_by_deadline(store, monkeypatch):
+    import time
+    from services import bounded_io, remote_pbx_media
+    campaign = await store.create_campaign({"name": "Bounded final config", "voicemail_drop_enabled": False})
+    cid = campaign["id"]
+    await store.import_leads_csv(cid, b"phone_number\n1001\n")
+    snapshot = remote_pbx_media.media_configuration_snapshot()
+    deadline = time.monotonic() + .25
+    monkeypatch.setattr(outbound, "_qualify_start_media", AsyncMock(return_value=(snapshot, {}, deadline)))
+    monkeypatch.setattr(outbound, "_assert_media_content_revisions_before_deadline", AsyncMock())
+    monkeypatch.setattr(outbound, "_get_outbound_store", lambda: store)
+    entered, release, final = threading.Event(), threading.Event(), threading.Event()
+    def read():
+        if final.is_set():
+            entered.set()
+            assert release.wait(2)
+        return snapshot
+    monkeypatch.setattr(remote_pbx_media, "media_configuration_snapshot", read)
+    original = store.set_campaign_status
+    async def save(*args, **kwargs):
+        guard = kwargs["precommit_guard"]
+        def final_guard():
+            final.set()
+            guard()
+        kwargs["precommit_guard"] = final_guard
+        return await original(*args, **kwargs)
+    monkeypatch.setattr(store, "set_campaign_status", save)
+    try:
+        with pytest.raises(TimeoutError):
+            await outbound.set_campaign_status(cid, outbound.CampaignStatusRequest(status="running"))
+        assert entered.is_set()
+        with sqlite3.connect(store._db_path, timeout=.05) as db:
+            db.execute("BEGIN IMMEDIATE")
+            assert db.execute("SELECT status FROM outbound_campaigns WHERE id=?", (cid,)).fetchone()[0] == "draft"
+            db.rollback()
+    finally:
+        release.set()
+        for _ in range(100):
+            if not bounded_io._inflight:
+                break
+            await asyncio.sleep(.005)
+
+
+@pytest.mark.asyncio
+async def test_review_completed_release_refusal_keeps_dialed_owner_watchable(store):
+    engine, campaign, lead, attempt = await prepared(store)
+    assert await store.mark_lead_dialing(lead["id"], attempt_id=attempt)
+    assert not await engine._outbound_release_prepared_attempt(lead, attempt, "admission completed late")
+    owner = engine._outbound_attempt_meta_by_attempt_id[attempt]
+    assert not owner.get("preparation_settlement_pending")
+    assert (await store.list_leads(campaign["id"]))["leads"][0]["state"] == "dialing"

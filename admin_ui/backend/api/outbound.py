@@ -581,8 +581,9 @@ def _media_content_revisions(
         elif uri.startswith("sound:ai-generated/"):
             base = _safe_ai_generated_basename(uri)
             resolved = _find_media_ulaw_path(base)
-            if resolved:
-                path = Path(resolved)
+            if not resolved:
+                raise HTTPException(409, "The selected generated outbound recording is missing.")
+            path = Path(resolved)
         if path is not None:
             revisions[uri] = _regular_media_revision(path, max_bytes=max_bytes)
     return revisions
@@ -2068,7 +2069,7 @@ def _list_recordings_sync() -> List[RecordingRow]:
 async def list_recordings():
     """List recordings without blocking unrelated Admin requests on file I/O."""
     try:
-        return await asyncio.to_thread(_list_recordings_sync)
+        return await bounded_io.run(_list_recordings_sync)
     except remote_pbx_media.RemoteMediaConfigurationError:
         return []
 
@@ -2100,7 +2101,7 @@ async def upload_recording_to_library(kind: str = Query("generic"), file: Upload
         raise HTTPException(status_code=400, detail="Invalid filename")
 
     data = await file.read()
-    media_uri, delivery_mode = await asyncio.to_thread(
+    media_uri, delivery_mode = await bounded_io.run(
         _convert_and_persist_upload, "outbound-recording", data, ext
     )
     return {"media_uri": media_uri, "delivery_mode": delivery_mode}
@@ -2547,6 +2548,7 @@ async def set_campaign_status(
                 "voicemail_drop_media_uri": campaign.get("voicemail_drop_media_uri"),
                 "consent_enabled": campaign.get("consent_enabled"),
                 "consent_media_uri": campaign.get("consent_media_uri"),
+                "consent_timeout_seconds": campaign.get("consent_timeout_seconds"),
                 "timezone": campaign.get("timezone"),
                 "run_start_at_utc": campaign.get("run_start_at_utc"),
                 "run_end_at_utc": campaign.get("run_end_at_utc"),
@@ -2596,7 +2598,16 @@ async def set_campaign_status(
             if time.monotonic() >= expected_start_deadline:
                 raise ValueError("campaign Start qualification deadline expired")
             if expected_media_configuration is not None:
-                if remote_pbx_media.media_configuration_snapshot().revision != expected_media_configuration.revision:
+                check = asyncio.run_coroutine_threadsafe(
+                    bounded_io.run(remote_pbx_media.media_configuration_snapshot,
+                                   deadline=expected_start_deadline), request_loop,
+                )
+                try:
+                    revision = check.result(timeout=max(0.001, expected_start_deadline - time.monotonic())).revision
+                except BaseException:
+                    check.cancel()  # Filesystem worker keeps its slot until it exits.
+                    raise
+                if revision != expected_media_configuration.revision:
                     raise ValueError("remote PBX media configuration changed before Start committed")
             if requester_disconnected.is_set() or time.monotonic() >= expected_start_deadline:
                 raise ValueError("campaign Start admission expired or requester disconnected")
@@ -2828,7 +2839,7 @@ async def upload_voicemail_media(campaign_id: str, file: UploadFile = File(...))
         raise HTTPException(status_code=400, detail="Invalid filename")
 
     data = await file.read()
-    media_uri, delivery_mode = await asyncio.to_thread(
+    media_uri, delivery_mode = await bounded_io.run(
         _convert_and_persist_upload, "outbound-vm", data, ext
     )
     try:
@@ -2854,7 +2865,7 @@ async def upload_consent_media(campaign_id: str, file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="Invalid filename")
 
     data = await file.read()
-    media_uri, delivery_mode = await asyncio.to_thread(
+    media_uri, delivery_mode = await bounded_io.run(
         _convert_and_persist_upload, "outbound-consent", data, ext
     )
     try:

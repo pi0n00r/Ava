@@ -215,6 +215,7 @@ async def test_start_recording_guards_preserve_disabled_and_legacy_defaults(monk
                 "voicemail_drop_media_uri": campaign.get("voicemail_drop_media_uri"),
                 "consent_enabled": campaign.get("consent_enabled"),
                 "consent_media_uri": campaign.get("consent_media_uri"),
+                "consent_timeout_seconds": campaign.get("consent_timeout_seconds"),
                 "timezone": campaign.get("timezone"),
                 "run_start_at_utc": campaign.get("run_start_at_utc"),
                 "run_end_at_utc": campaign.get("run_end_at_utc"),
@@ -342,6 +343,8 @@ async def test_start_revalidates_after_concurrent_patch_changes_api_snapshot(tmp
 
 @pytest.mark.asyncio
 async def test_start_rejects_valid_media_replaced_during_remote_verification(tmp_path, monkeypatch):
+    (tmp_path / "media").mkdir(exist_ok=True)
+    (tmp_path / "media" / "recording-a.ulaw").write_bytes(b"\xff" * 8000)
     from src.core.outbound_store import OutboundStore
 
     monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
@@ -378,7 +381,9 @@ async def test_start_rejects_valid_media_replaced_during_remote_verification(tmp
 
 
 @pytest.mark.asyncio
-async def test_start_cancels_media_qualification_when_request_disconnects(monkeypatch):
+async def test_start_cancels_media_qualification_when_request_disconnects(tmp_path, monkeypatch):
+    (tmp_path / "media").mkdir(exist_ok=True)
+    (tmp_path / "media" / "fixture.ulaw").write_bytes(b"\xff" * 8000)
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -570,6 +575,8 @@ async def test_older_start_cannot_revive_campaign_after_newer_start_and_stop(
 
 @pytest.mark.asyncio
 async def test_start_rechecks_pending_leads_after_media_probe(tmp_path, monkeypatch):
+    (tmp_path / "media").mkdir(exist_ok=True)
+    (tmp_path / "media" / "fixture.ulaw").write_bytes(b"\xff" * 8000)
     from src.core.outbound_store import OutboundStore
 
     monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")

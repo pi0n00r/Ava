@@ -240,5 +240,6 @@ async def test_stasis_setup_failure_has_an_initial_diagnostics_snapshot():
         "setup-failure-call",
         force_caller_hangup=True,
         expected_session=registered_sessions[0],
+        expected_setup_entry=engine._cleanup_call.await_args.kwargs["expected_setup_entry"],
     )
     assert engine._cleanup_call.await_args.kwargs["expected_session"].call_id == "setup-failure-call"

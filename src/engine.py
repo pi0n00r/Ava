@@ -122,7 +122,7 @@ from .core.rita_outbound_context import (
 )
 from .core.outbound_config import consent_gate_enabled, voicemail_drop_enabled, campaign_media_revision
 from .core.outbound_schedule import normalize_outbound_daily_window, outbound_campaign_in_window
-from .core.outbound_store import get_outbound_store, outbound_flag_enabled
+from .core.outbound_store import lead_call_revision, get_outbound_store, outbound_flag_enabled
 from .utils.audio_capture import AudioCaptureManager
 from .utils.diagnostic_paths import DEFAULT_DIAGNOSTIC_CAPTURE_DIR
 from .utils.voice_catalog import GROK_FOREIGN_VOICE_IDS, known_voice_map
@@ -2883,7 +2883,7 @@ class Engine:
         return owner
 
     def _release_outbound_completion(self, owner: Dict[str, Any]) -> None:
-        if not (owner.get("completion_attempt_saved") and owner.get("completion_lead_saved")) or owner.get("completion_hangup_pending"):
+        if not (owner.get("completion_attempt_saved") and (owner.get("completion_lead_saved") or owner.get("completion_target_deleted"))) or owner.get("completion_hangup_pending"):
             return
         attempt_id = str(owner.get("attempt_id") or "")
         channel_id = str(owner.get("channel_id") or "")
@@ -2913,12 +2913,19 @@ class Engine:
             if not still_owned():
                 return
             if not owner["completion_lead_saved"]:
-                await self.outbound_store.set_lead_state(
+                saved = await self.outbound_store.set_lead_state(
                     str(owner["lead_id"]), state=owner["completion_lead_state"],
                     last_outcome=owner["completion_result"]["outcome"], only_if_active=True,
                     expected_attempt_id=attempt_id,
                 )
-                owner["completion_lead_saved"] = True
+                if saved:
+                    owner["completion_lead_saved"] = True
+                else:
+                    deleted = getattr(self.outbound_store, "completion_target_deleted", None)
+                    if callable(deleted) and await deleted(str(owner["lead_id"]), attempt_id):
+                        owner["completion_target_deleted"] = True
+                    else:
+                        raise RuntimeError("Outbound terminal lead write was not accepted")
         except Exception:
             delay = min(float(owner.get("completion_retry_delay") or 0) * 2.0 or 1.0, 30.0)
             owner["completion_retry_delay"] = delay
@@ -3836,6 +3843,7 @@ class Engine:
                                 campaign_id, lead_id, context=context_name,
                                 routing_method=routing_method, provider=resolved_context_provider,
                                 expected_campaign=leased_campaign,
+                                expected_lead_revision=lead_call_revision(lead),
                                 expected_lease_updated_at=lease_updated_at,
                                 expected_lease_token=lease_token or None,
                             ))
@@ -3883,7 +3891,6 @@ class Engine:
                             await self._outbound_originate_attempt(
                                 leased_campaign, lead, attempt_id
                             )
-                            self._outbound_last_dial_ts[campaign_id] = time.time()
                             # Respect pacing: only one lead per tick for MVP.
                             break
                     except Exception as e:
@@ -3938,13 +3945,22 @@ class Engine:
                         permanent_error=permanent_error, **guard,
                     )
                     if released or await self.outbound_store.get_active_attempt_runtime_context(attempt_id) is None:
-                        self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
+                        if self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is meta:
+                            self._outbound_attempt_meta_by_attempt_id.pop(attempt_id, None)
+                    elif self._outbound_attempt_meta_by_attempt_id.get(attempt_id) is meta:
+                        # A committed dial admission cannot be released. Its
+                        # ordinary channel/watchdog owner resumes when this
+                        # preparation-settlement task has actually finished.
+                        meta.pop("preparation_settlement_pending", None)
                     return released
                 except (sqlite3.Error, OSError):
                     logger.warning("Prepared outbound attempt settlement pending", attempt_id=attempt_id)
                     await asyncio.sleep(delay)
                     delay = min(2.0, delay * 2)
 
+        meta = self._outbound_attempt_meta_by_attempt_id.get(attempt_id)
+        if meta is not None:
+            meta["preparation_settlement_pending"] = True
         task = asyncio.create_task(settle())
         tasks.add(task)
         task.add_done_callback(tasks.discard)
@@ -4123,6 +4139,7 @@ class Engine:
             routing_method=routing_method,
         )
 
+        self._outbound_last_dial_ts[campaign_id] = time.time()
         resp = await self.ari_client.originate_channel(
             endpoint=endpoint,
             app=self.config.asterisk.app_name,
@@ -4277,6 +4294,8 @@ class Engine:
                 lead_id = str(meta.get("lead_id") or "").strip()
                 created_at_ts = float(meta.get("originated_at_ts") or meta.get("created_at_ts") or 0.0)
                 if not (attempt_id and lead_id and created_at_ts):
+                    continue
+                if meta.get("preparation_settlement_pending"):
                     continue
                 if (now - created_at_ts) < stale_after:
                     continue
@@ -4515,7 +4534,7 @@ class Engine:
                 variable,
                 value,
                 required=required,
-                verify_readback=verify_readback,
+                verify_readback=verify_readback or required,
                 owner_retired=answer_owner_retired,
             )
             if outcome == "retired":
@@ -4892,6 +4911,12 @@ class Engine:
             ):
                 self._outbound_attempt_meta_by_channel_id.pop(previous_channel_id, None)
             self._outbound_attempt_meta_by_channel_id[channel_id] = meta
+
+        # Claim the effect before the first await, including restart recovery.
+        # An uncertain playback is never replayed by a duplicate callback.
+        if meta.get("amd_effect_claimed"):
+            return
+        meta["amd_effect_claimed"] = True
 
         async def amd_owner_retired() -> bool:
             if not attempt_id:
@@ -8431,7 +8456,8 @@ class Engine:
                     except Exception:
                         pass
             session.called_number = called_number or "unknown"
-            await self._save_session(session)
+            if setup_entry["retired"] or not await self._save_session(session, require_current=True):
+                return
             logger.info("Called number captured",
                        call_id=caller_channel_id,
                        called_number=session.called_number)
@@ -8486,7 +8512,7 @@ class Engine:
                                     call_id=caller_channel_id,
                                     exc_info=True,
                                 )
-                            if not await self._save_session(session, require_current=True):
+                            if setup_entry["retired"] or not await self._save_session(session, require_current=True):
                                 return
                     except Exception:
                         logger.debug("Failed to pre-seed outbound context from attempt meta", call_id=caller_channel_id, exc_info=True)
@@ -8542,7 +8568,7 @@ class Engine:
                     self._apply_outbound_session_metadata(session, outbound_channel_vars)
                     if isinstance(outbound_meta, dict):
                         session.outbound_custom_vars = outbound_meta.get("custom_vars") or {}
-                    if not await self._save_session(session, require_current=True):
+                    if setup_entry["retired"] or not await self._save_session(session, require_current=True):
                         return
                     resp = await self.ari_client.send_command(
                         "GET",
@@ -8562,7 +8588,7 @@ class Engine:
                     # Improve call history readability: store outbound phone as caller_name too.
                     if session.caller_number and (session.caller_name or "").strip() in ("", self._outbound_extension_identity):
                         session.caller_name = f"Outbound {session.caller_number}"
-                    if not await self._save_session(session, require_current=True):
+                    if setup_entry["retired"] or not await self._save_session(session, require_current=True):
                         return
                 except Exception:
                     logger.debug("Failed to read outbound channel vars", call_id=caller_channel_id, exc_info=True)
@@ -8670,7 +8696,8 @@ class Engine:
                 # Re-evaluate per-provider VAD decision after provider change
                 use_local = self._should_use_local_vad(resolved_provider)
                 session.enhanced_vad_enabled = bool(self.vad_manager) and use_local
-                await self._save_session(session)
+                if setup_entry["retired"] or not await self._save_session(session, require_current=True):
+                    return
                 logger.info(
                     "AI provider override applied from channel variable",
                     channel_id=caller_channel_id,
@@ -8845,7 +8872,8 @@ class Engine:
                     # Update session with ExternalMedia ID
                     session.external_media_id = external_media_id
                     session.status = "external_media_created"
-                    await self._save_session(session)
+                    if setup_entry["retired"] or not await self._save_session(session, require_current=True):
+                        return
                     logger.info("🎯 EXTERNAL MEDIA - ExternalMedia channel created, session updated", 
                                channel_id=caller_channel_id, 
                                external_media_id=external_media_id)
@@ -8858,7 +8886,8 @@ class Engine:
                             if added:
                                 attached = True
                                 session.pending_external_media_id = None
-                                await self._save_session(session)
+                                if setup_entry["retired"] or not await self._save_session(session, require_current=True):
+                                    return
                                 logger.info(
                                     "🎯 EXTERNAL MEDIA - ExternalMedia channel added to bridge (direct attach)",
                                     external_media_id=external_media_id,
@@ -8903,7 +8932,7 @@ class Engine:
                     await self._stop_connection_audio(
                         session, reason="websocket-media-start-failed"
                     )
-                    await self._cleanup_call(caller_channel_id, force_caller_hangup=True)
+                    await self._cleanup_call(caller_channel_id, force_caller_hangup=True, expected_session=session, expected_setup_entry=setup_entry)
                     return
 
                 attached = False
@@ -8927,12 +8956,13 @@ class Engine:
                     await self._stop_connection_audio(
                         session, reason="websocket-media-setup-failed"
                     )
-                    await self._cleanup_call(caller_channel_id, force_caller_hangup=True)
+                    await self._cleanup_call(caller_channel_id, force_caller_hangup=True, expected_session=session, expected_setup_entry=setup_entry)
                     return
 
                 self.pending_websocket_channels.pop(media_channel_id, None)
                 session.status = "websocket_media_connected"
-                await self._save_session(session)
+                if setup_entry["retired"] or not await self._save_session(session, require_current=True):
+                    return
                 if (
                     await self._websocket_session_is_active(session)
                     and not session.provider_session_active
@@ -8955,10 +8985,22 @@ class Engine:
                         caller_channel_id=caller_channel_id, 
                         error=str(e), exc_info=True)
             if not session_registered:
-                setup_owners.setdefault(caller_channel_id, (None, verified_outbound))
-                await self._cleanup_call(caller_channel_id, force_caller_hangup=True)
+                # Bind even a failed create to its exact setup generation. A
+                # successor may be waiting on us; it must never inherit a
+                # channel-only hangup or retirement from this older failure.
+                entries = getattr(self, "_caller_setup_bridge_entries", None)
+                if entries is None:
+                    entries = self._caller_setup_bridge_entries = {}
+                if caller_channel_id not in setup_owners:
+                    setup_owners[caller_channel_id] = (None, verified_outbound)
+                    entries[caller_channel_id] = setup_entry
+                if entries.get(caller_channel_id) is setup_entry:
+                    await self._cleanup_caller_setup_bridge(caller_channel_id)
+                if getattr(self, "_caller_setup_entries", {}).get(caller_channel_id) is setup_entry:
+                    await self._persist_abandoned_call_history(caller_channel_id)
             else:
-                await self._cleanup_call(caller_channel_id, force_caller_hangup=True, expected_session=session)
+                await self._cleanup_call(caller_channel_id, force_caller_hangup=True,
+                                         expected_session=session, expected_setup_entry=setup_entry)
 
     async def _handle_local_stasis_start_hybrid(self, local_channel_id: str, channel: dict):
         """Handle Local channel entering Stasis - Hybrid ARI approach."""
@@ -13452,9 +13494,12 @@ class Engine:
         stasis_end_channel: Optional[dict] = None,
         expected_session: Optional[CallSession] = None,
         stasis_end_timestamp: Optional[str] = None,
+        expected_setup_entry: Optional[dict] = None,
     ) -> None:
         """Shared cleanup for StasisEnd/ChannelDestroyed paths."""
         setup = getattr(self, "_caller_setup_entries", {}).get(channel_or_call_id)
+        if expected_setup_entry is not None and setup is not expected_setup_entry:
+            return
         if setup is not None:
             ended = self._stasis_instant(stasis_end_timestamp)
             entered = self._stasis_instant(setup["timestamp"])

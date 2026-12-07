@@ -13,7 +13,7 @@ than assuming an Admin-local upload is playable by Asterisk.
 
 For HTTP delivery, set AAVA_PBX_MEDIA_BASE_URL to the Admin URL reachable by the
 PBX, including /api/pbx-media. Keep AAVA_PBX_MEDIA_SIGNING_KEY in the protected
-project .env. Use a randomly generated key of at least 32 bytes. Recreate Admin
+project .env. Use a randomly generated key of at least 32 bytes. Deleting a managed signing key through Admin leaves a blank revocation binding so the container cannot reuse its startup key. Recreate Admin
 after an ARI endpoint/credential change. After a media key/URL change, reselect
 or upload the recordings so their stored URIs use the current configuration.
 Do not publish signed URLs. Standard Admin startup provisions data/pbx-probes
@@ -42,7 +42,7 @@ Do not delete unresolved probe records to force a campaign to start.
 Filesystem workers have bounded capacity and deadlines. A timed-out operation
 continues to own its slot and journal lock until it really finishes. The Admin
 event loop remains available; no ARI create follows an uncommitted ownership
-record. Media locks and hashes are acquired before the SQLite writer transaction.
+record. Bounded daemon workers do not keep the process alive at shutdown; durable journals remain for recovery. Media locks and hashes are acquired before the SQLite writer transaction; the final configuration read is limited by the same admission deadline.
 
 The scheduler revalidates the exact campaign, route, lead, lease and attempt
 after endpoint preparation. A paused, modified, expired or superseded selection

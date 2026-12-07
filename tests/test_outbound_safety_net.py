@@ -727,7 +727,7 @@ async def test_consent_enabled_readback_mismatch_fails_closed_even_after_204_wri
     async def send_cmd(method, resource, data=None, params=None, **kwargs):
         if method == "GET" and params and params.get("variable") == "AAVA_CONSENT_ENABLED":
             return readback_response
-        return {"value": "1"}
+        return {"value": engine._test_channel_vars.get((params or {}).get("variable"), "")}
 
     engine.ari_client.send_command.side_effect = send_cmd
 
@@ -1061,8 +1061,9 @@ async def test_missing_enabled_consent_prompt_never_falls_back_to_beep():
 @pytest.mark.asyncio
 async def test_disabled_consent_write_must_be_confirmed_before_amd():
     engine = _make_engine(campaign=_make_campaign(consent_enabled=0))
+    write_default = engine.ari_client.set_channel_var_result.side_effect
     async def write(channel, variable, value):
-        return (False, 400) if variable == "AAVA_CONSENT_ENABLED" else (True, 204)
+        return (False, 400) if variable == "AAVA_CONSENT_ENABLED" else await write_default(channel, variable, value)
     engine.ari_client.set_channel_var_result.side_effect = write
     await engine._handle_outbound_answered("channel-1", {"id": "channel-1"}, ["outbound", "attempt-1"])
     engine.ari_client.continue_in_dialplan.assert_not_awaited()
@@ -1158,15 +1159,21 @@ async def test_bridge_is_owned_before_add_channel_can_fail():
 @pytest.mark.asyncio
 async def test_indeterminate_voicemail_flag_conflict_blocks_handoff():
     engine = _make_engine()
+    write_default = engine.ari_client.set_channel_var_result.side_effect
+    read_default = engine.ari_client.send_command.side_effect
     async def write(channel, variable, value):
         if variable == "AAVA_VM_ENABLED":
             return (None, 500)
-        return (True, 204)
+        return await write_default(channel, variable, value)
+    async def read(method, resource, **kwargs):
+        if kwargs.get("params", {}).get("variable") == "AAVA_VM_ENABLED":
+            return {"value": "0"}
+        return await read_default(method, resource, **kwargs)
     engine.ari_client.set_channel_var_result.side_effect = write
-    engine.ari_client.send_command = AsyncMock(return_value={"value": "0"})
+    engine.ari_client.send_command.side_effect = read
     await engine._handle_outbound_answered("channel-1", {}, ["outbound", "attempt-1"])
     engine.ari_client.continue_in_dialplan.assert_not_awaited()
-    assert any(c.kwargs.get("params", {}).get("variable") == "AAVA_VM_ENABLED" for c in engine.ari_client.send_command.await_args_list)
+    assert "AAVA_VM_ENABLED" in engine.outbound_store.finish_attempt.await_args.kwargs["error_message"]
 
 
 @pytest.mark.asyncio
@@ -1550,10 +1557,15 @@ async def test_recode_verified_owner_ignores_stale_ari_metadata_and_never_reinse
 async def test_recode_settlement_failure_does_not_stop_scheduler_maintenance():
     import sqlite3
     engine = _make_engine()
+    engine._outbound_attempt_meta_by_attempt_id["attempt-1"]["created_at_ts"] = 1
+    engine.outbound_store.cleanup_stale_attempts_and_leads = AsyncMock()
     engine.outbound_store.release_leased_lead = AsyncMock(side_effect=sqlite3.OperationalError("read-only"))
     result = await asyncio.wait_for(engine._outbound_release_prepared_attempt(
         {"id": "lead-1", "lease_token": "owned"}, "attempt-1", "not admitted"), 0.6)
     assert result is False
+    await engine._outbound_cleanup_stale_attempts()
+    engine.outbound_store.finish_attempt.assert_not_awaited()
+    engine.outbound_store.cleanup_stale_attempts_and_leads.assert_awaited_once()
     assert engine._outbound_preparation_cleanup_tasks
     assert "attempt-1" in engine._outbound_attempt_meta_by_attempt_id
     assert engine.outbound_store.release_leased_lead.await_count <= 4
@@ -1641,3 +1653,125 @@ async def test_recode_full_hydration_keeps_owner_when_first_ari_id_is_stale():
     assert current_saves[-1].outbound_attempt_id == owner["attempt_id"]
     assert current_saves[-1].outbound_lead_id == owner["lead_id"]
     assert current_saves[-1].outbound_custom_vars == {"purpose": "current-owned-call"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("variable", ["AAVA_CONSENT_ENABLED", "AAVA_CONSENT_TIMEOUT",
+    "AAVA_CONSENT_PLAYBACK", "AAVA_VM_ENABLED", "AI_CONTEXT"])
+async def test_review_acknowledged_but_wrong_safety_value_blocks_handoff(variable):
+    engine = _make_engine(campaign=_make_campaign(consent_enabled=1))
+    read_default = engine.ari_client.send_command.side_effect
+    async def read(method, resource, **kwargs):
+        if kwargs.get("params", {}).get("variable") == variable:
+            return {"value": "not-the-confirmed-value"}
+        return await read_default(method, resource, **kwargs)
+    engine.ari_client.send_command.side_effect = read
+    await engine._handle_outbound_answered("channel-1", {}, ["outbound", "attempt-1"])
+    engine.ari_client.continue_in_dialplan.assert_not_awaited()
+    assert variable in engine.outbound_store.finish_attempt.await_args.kwargs["error_message"]
+
+
+@pytest.mark.asyncio
+async def test_review_recovered_duplicate_machine_event_has_one_playback():
+    campaign = _make_campaign()
+    engine = _make_engine(campaign=campaign, meta=None)
+    meta = _make_meta(media_revision=campaign_media_revision(campaign))
+    engine.outbound_store.get_active_attempt_runtime_context.return_value = meta
+    entered, release = asyncio.Event(), asyncio.Event()
+    playback_default = engine.ari_client.play_media_on_channel_with_id.side_effect
+    async def held(*args):
+        entered.set()
+        await release.wait()
+        return await playback_default(*args)
+    engine.ari_client.play_media_on_channel_with_id.side_effect = held
+    args = ("channel-1", {}, ["outbound_amd", "attempt-1", "MACHINE", "", "", "skipped"])
+    first = asyncio.create_task(engine._handle_outbound_amd_result(*args))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        await engine._handle_outbound_amd_result(*args)
+        assert engine.ari_client.play_media_on_channel_with_id.await_count == 1
+        release.set()
+        await asyncio.wait_for(first, 1)
+        engine.outbound_store.finish_attempt.assert_awaited_once()
+    finally:
+        release.set()
+        await asyncio.gather(first, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_review_zero_row_completion_is_retained_for_reconciliation():
+    engine = _make_engine()
+    engine.outbound_store.set_lead_state.return_value = False
+    meta = engine._outbound_attempt_meta_by_attempt_id["attempt-1"]
+    owner = engine._remember_outbound_completion("channel-1", "attempt-1", meta,
+        result={"outcome": "error"}, lead_state="failed")
+    await engine._persist_outbound_completion(owner)
+    assert owner["completion_attempt_saved"] and not owner["completion_lead_saved"]
+    assert engine._outbound_attempt_meta_by_attempt_id["attempt-1"] is owner
+
+
+@pytest.mark.asyncio
+async def test_review_late_called_number_read_cannot_resurrect_timed_out_session():
+    engine = _setup_race_engine()
+    engine.conversation_coordinator = None
+    engine._save_session = Engine._save_session.__get__(engine)
+    engine.ari_client.add_channel_to_bridge = AsyncMock(return_value=True)
+    engine._caller_setup_timeout = .03
+    entered, release = asyncio.Event(), asyncio.Event()
+    default_read = engine.ari_client.send_command.side_effect
+    async def read(method, resource, **kwargs):
+        if kwargs.get("params", {}).get("variable") == "DIALED_NUMBER":
+            entered.set()
+            await release.wait()
+            return {"value": "1001"}
+        return await default_read(method, resource, **kwargs)
+    engine.ari_client.send_command.side_effect = read
+    task = asyncio.create_task(Engine._handle_caller_stasis_start_hybrid(engine, "channel-1", {}))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        await task  # Wrapper times out and hangs up; retained GET is still pending.
+        engine.ari_client.hangup_channel.assert_awaited()
+        await engine.session_store.remove_call("channel-1")
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*engine._caller_setup_tasks), 1)
+        assert await engine.session_store.get_by_call_id("channel-1") is None
+    finally:
+        release.set()
+        await asyncio.gather(task, *getattr(engine, "_caller_setup_tasks", []), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_review_failed_old_bridge_create_does_not_retire_waiting_successor():
+    engine = _setup_race_engine()
+    entered, release, successor = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    calls = 0
+    async def create():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            entered.set()
+            await release.wait()
+            raise RuntimeError("old create failed")
+        successor.set()
+        return "bridge-new"
+    engine.ari_client.create_bridge.side_effect = create
+    engine.ari_client.add_channel_to_bridge = AsyncMock(return_value=True)
+    # Stop the successor after its bridge is owned, keeping this test about
+    # entry identity rather than unrelated provider setup.
+    engine._save_session = AsyncMock(return_value=False)
+    tasks = [asyncio.create_task(Engine._handle_caller_stasis_start_hybrid(engine, "channel-1",
+        {"_stasis_entry_id": "2026-12-07T00:00:01Z"}))]
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        tasks.append(asyncio.create_task(Engine._handle_caller_stasis_start_hybrid(engine, "channel-1",
+            {"_stasis_entry_id": "2026-12-07T00:00:02Z"})))
+        await asyncio.sleep(0)
+        current = engine._caller_setup_entries["channel-1"]
+        assert current["timestamp"].endswith("02Z")
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*tasks), 1)
+        assert successor.is_set() and not current["retired"]
+        engine.ari_client.hangup_channel.assert_not_awaited()
+    finally:
+        release.set()
+        await asyncio.gather(*tasks, return_exceptions=True)

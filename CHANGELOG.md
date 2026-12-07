@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.8.0] - 2026-12-07
+
+### Fixed
+
+- Re-code the withdrawn outbound ownership and remote-PBX media changes on the maintained 7.x baseline.
+- Bind call admission to campaign, lead content and lease identity; preserve uncertain attempts and reconcile closed preparation leases after restart.
+- Require PBX readback of mandatory post-answer routing, consent and voicemail controls; suppress duplicate AMD effects and prevent retired caller setup from changing its successor.
+- Qualify remote prompt delivery with no-dial probes, persistent resource ownership and signed content-addressed media. Missing local generated consent files fail Start.
+- Bound filesystem work, preserve journal ownership after timeout, and keep stalled file operations from blocking Admin process shutdown or database work indefinitely.
+- Revoke managed media signing keys without resurrecting the container's startup key.
+
+No new 8.x features or readiness work is included. PBX cold concurrent playback
+and caller-heard acceptance remain deployment gates; source tests do not certify them.
+
 ## [7.7.7] - 2026-12-07
 
 Maintained-fork release of eight selected upstream fixes on reduced v7.7.6.1.

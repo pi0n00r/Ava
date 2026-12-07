@@ -23,6 +23,7 @@ def _make_engine(store, meta):
     engine = Engine.__new__(Engine)
     engine.config = SimpleNamespace(asterisk=SimpleNamespace(app_name="fixture"))
     engine.outbound_store = store
+    engine._outbound_last_dial_ts = {}
     current = getattr(getattr(store, "get_campaign", None), "return_value", None)
     if isinstance(current, dict):
         try:
@@ -46,9 +47,16 @@ def _make_engine(store, meta):
     engine._wait_for_ari_playback = AsyncMock(return_value=True)
     engine._ari_playback_waiters = {}
     engine.playback_manager = SimpleNamespace(on_playback_finished=AsyncMock())
+    variables = {}
+    async def write(channel, variable, value):
+        variables[variable] = str(value)
+        return True
+    async def read(method, resource, **kwargs):
+        return {"value": variables.get(kwargs.get("params", {}).get("variable"), "")}
     engine.ari_client = SimpleNamespace(
         originate_channel=AsyncMock(return_value={"id": "originated"}),
-        set_channel_var=AsyncMock(return_value=True),
+        set_channel_var=AsyncMock(side_effect=write),
+        send_command=AsyncMock(side_effect=read),
         continue_in_dialplan=AsyncMock(return_value=True),
         hangup_channel=AsyncMock(return_value=True),
         play_media=AsyncMock(return_value={"id": "playback"}),
@@ -916,6 +924,7 @@ async def test_answer_continuation_retires_when_terminal_owner_wins_during_await
         async def lead_write(*args, **kwargs):
             if kwargs.get("state") == "amd_pending":
                 await paused()
+            return True
         engine.outbound_store.set_lead_state.side_effect = lead_write
     elif boundary == "custom_vars":
         original_meta["custom_vars"] = {"synthetic": "value"}
@@ -960,7 +969,7 @@ async def test_inflight_answer_lead_write_cannot_reset_completed_sqlite_lead(tmp
         if kwargs.get("state") == "amd_pending":
             entered.set()
             await release.wait()
-        await original_write(*args, **kwargs)
+        return await original_write(*args, **kwargs)
     store.set_lead_state = delayed_write
     answered = asyncio.create_task(engine._handle_outbound_answered("answered", {}, ["outbound", attempt]))
     await asyncio.wait_for(entered.wait(), timeout=1.0)

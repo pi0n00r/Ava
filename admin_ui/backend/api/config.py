@@ -2092,6 +2092,10 @@ def _update_env_locked(env_data):
                 raise HTTPException(400, "Expected a string, null, or a secret presence marker")
             if value is not None and any(c in value for c in ("\n", "\r", "\0")):
                 raise HTTPException(400, f"Control characters not allowed in value: {key}")
+            # A durable blank revokes the managed signing key. Removing the
+            # binding would resurrect the container's stale startup environment.
+            if key == "AAVA_PBX_MEDIA_SIGNING_KEY" and value is None:
+                value = ""
             changes[key] = value
         env_data = changes
 

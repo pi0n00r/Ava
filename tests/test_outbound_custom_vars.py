@@ -29,10 +29,17 @@ def _engine(*, readback, custom_vars=None):
     engine._outbound_forced_hangup_tasks = {}
     engine._seen_outbound_channels = set()
     engine._set_outbound_agent_channel_vars = AsyncMock()
+    variables = {}
+    async def write(channel, variable, value):
+        variables[variable] = str(value)
+        return True
+    async def read(method, resource, **kwargs):
+        variable = kwargs.get("params", {}).get("variable")
+        return readback if variable == "AAVA_CUSTOM_VARS_JSON" else {"value": variables.get(variable, "")}
     engine.ari_client = SimpleNamespace(
-        set_channel_var=AsyncMock(return_value=True),
+        set_channel_var=AsyncMock(side_effect=write),
         continue_in_dialplan=AsyncMock(return_value=True),
-        send_command=AsyncMock(return_value=readback),
+        send_command=AsyncMock(side_effect=read),
         hangup_channel=AsyncMock(return_value=True),
     )
     engine.outbound_store = SimpleNamespace(
@@ -138,16 +145,19 @@ async def test_other_safety_write_failure_cannot_skip_custom_vars_confirmation()
     engine = _engine(readback={"value": expected}, custom_vars=custom_vars)
     engine._outbound_attempt_meta_by_attempt_id["attempt-1"]["lead_name"] = "Alice"
 
+    default_write = engine.ari_client.set_channel_var.side_effect
+    default_read = engine.ari_client.send_command.side_effect
     async def write_side_effect(channel_id, variable, value):
         if variable == "AAVA_LEAD_NAME":
             raise RuntimeError("optional write unavailable")
-        return True
+        return await default_write(channel_id, variable, value)
 
     engine.ari_client.set_channel_var.side_effect = write_side_effect
-    engine.ari_client.send_command.side_effect = [
-        {"value": expected},  # AAVA_CUSTOM_VARS_JSON confirmation
-        {"status": 500},  # AAVA_LEAD_NAME indeterminate reconciliation read-back
-    ]
+    async def read(method, resource, **kwargs):
+        if kwargs.get("params", {}).get("variable") == "AAVA_LEAD_NAME":
+            return {"status": 500}
+        return await default_read(method, resource, **kwargs)
+    engine.ari_client.send_command.side_effect = read
 
     await engine._handle_outbound_answered(
         "channel-1",
@@ -201,8 +211,13 @@ async def test_other_safety_write_failure_cannot_skip_custom_vars_confirmation()
 
     # A failed HTTP response can still reconcile to the required channel state.
     engine3 = _engine(readback={"value": expected}, custom_vars=custom_vars)
-    engine3.ari_client.set_channel_var.side_effect = required_write_fail
-    engine3.ari_client.send_command.side_effect = [{"value": expected}, {"value": "1"}]
+    confirmed_write = engine3.ari_client.set_channel_var.side_effect
+    async def response_lost(channel, variable, value):
+        result = await confirmed_write(channel, variable, value)
+        if variable == "AAVA_OUTBOUND":
+            raise RuntimeError("response lost after remote write")
+        return result
+    engine3.ari_client.set_channel_var.side_effect = response_lost
     await engine3._handle_outbound_answered("channel-1", {"id": "channel-1"}, ["outbound", "attempt-1"])
     engine3.ari_client.send_command.assert_any_await(
         "GET", "channels/channel-1/variable",
@@ -231,7 +246,7 @@ async def test_answered_call_recovers_custom_vars_after_in_memory_state_loss():
     engine.outbound_store.get_active_attempt_runtime_context.assert_awaited_once_with(
         "attempt-1"
     )
-    engine.ari_client.send_command.assert_awaited_once()
+    assert sum(c.kwargs.get("params", {}).get("variable") == "AAVA_CUSTOM_VARS_JSON" for c in engine.ari_client.send_command.await_args_list) == 1
     engine.ari_client.continue_in_dialplan.assert_awaited_once()
     assert engine._outbound_attempt_meta_by_attempt_id["attempt-1"][
         "channel_id"
@@ -336,7 +351,7 @@ async def test_outbound_answered_does_not_probe_when_custom_vars_are_empty():
         ["outbound", "attempt-1"],
     )
 
-    engine.ari_client.send_command.assert_not_awaited()
+    assert not any(c.kwargs.get("params", {}).get("variable") == "AAVA_CUSTOM_VARS_JSON" for c in engine.ari_client.send_command.await_args_list)
     engine.ari_client.continue_in_dialplan.assert_awaited_once()
 
 

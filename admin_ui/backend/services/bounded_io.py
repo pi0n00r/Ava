@@ -1,11 +1,9 @@
 """Bounded off-loop filesystem work; cancellation never frees an occupied slot."""
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
-import functools
+from concurrent.futures import Future
 import threading
 import time
 
-_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ava-filesystem")
 _slots = threading.BoundedSemaphore(4)
 _inflight = set()
 _guard = threading.Lock()
@@ -20,28 +18,43 @@ async def run(function, *args, deadline=None, abandon=None, submitted=None, sett
     if time.monotonic() >= deadline:
         _slots.release()
         raise TimeoutError("Filesystem operation deadline expired")
-    if submitted is not None:
-        submitted()
-    try:
-        future = _executor.submit(functools.partial(function, *args, **kwargs))
-    except BaseException:
-        if settled is not None:
-            settled()
-        _slots.release()
-        raise
-    with _guard:
-        _inflight.add(future)
+    future = Future()
+    reserved = False
 
     def completed(done):
         try:
-            if settled is not None:
+            if reserved and settled is not None:
                 settled()
         finally:
             with _guard:
                 _inflight.discard(done)
             _slots.release()
 
+    # These four bounded workers are daemon threads rather than the executor's
+    # interpreter-joined threads. A stuck filesystem cannot hold shutdown open.
+    # Cancellation still retains capacity and owner fds until actual completion;
+    # process exit closes them, leaving the durable journal for restart recovery.
+    def work():
+        if not future.set_running_or_notify_cancel():
+            return
+        try:
+            result = function(*args, **kwargs)
+        except BaseException as exc:
+            future.set_exception(exc)
+        else:
+            future.set_result(result)
+
     future.add_done_callback(completed)
+    try:
+        if submitted is not None:
+            submitted()
+            reserved = True
+        with _guard:
+            _inflight.add(future)
+        threading.Thread(target=work, name="ava-filesystem", daemon=True).start()
+    except BaseException:
+        future.cancel()  # Releases exactly the slot and reservation we acquired.
+        raise
     wrapped = asyncio.wrap_future(future)
     # A late filesystem error remains observed after its requester times out.
     wrapped.add_done_callback(lambda done: None if done.cancelled() else done.exception())

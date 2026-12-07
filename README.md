@@ -91,7 +91,7 @@ For a source-based Admin bootstrap, use the maintained branch and review the
 preflight findings before allowing its explicit system/configuration repairs:
 
 ```bash
-git clone --branch v7.7.7 https://github.com/pi0n00r/Ava.git
+git clone --branch v7.8.0 https://github.com/pi0n00r/Ava.git
 cd Ava
 ./preflight.sh
 # Review the complete findings before authorizing changes.

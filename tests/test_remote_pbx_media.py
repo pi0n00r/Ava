@@ -1475,7 +1475,7 @@ async def test_remote_http_campaign_gate_requires_local_file_and_pbx_module(medi
     monkeypatch.setattr(outbound, "_ari_get_json", module_running)
     monkeypatch.setattr(outbound, "_probe_pbx_http_route", route_passes)
     monkeypatch.setattr(outbound, "_probe_http_media_on_pbx", retrieval_passes)
-    with pytest.raises(HTTPException, match="missing from Ava"):
+    with pytest.raises(HTTPException, match="recording verification failed|missing from Ava"):
         await outbound._assert_remote_media_available(uri)
 
     prompt.write_bytes(b"prompt")
@@ -2357,7 +2357,7 @@ async def test_remote_shared_campaign_gate_plays_exact_sound_uri(media_env, monk
     assert observed[0][1] == pytest.approx(remote_pbx_media.REMOTE_PROMPT_MAX_SECONDS + 5.0)
 
     (media_env / "outbound-consent-fixture.ulaw").unlink()
-    with pytest.raises(HTTPException, match="missing from Ava"):
+    with pytest.raises(HTTPException, match="recording verification failed|missing from Ava"):
         await outbound._assert_remote_media_available(
             "sound:ai-generated/outbound-consent-fixture"
         )
@@ -3307,3 +3307,70 @@ async def test_recode_recovery_filesystem_stall_keeps_admin_loop_responsive(monk
     release.set()
     await task
     assert elapsed < 0.2
+
+
+@pytest.mark.parametrize("mode", ["local", "shared"])
+def test_review_missing_generated_consent_has_no_empty_revision_success(media_env, monkeypatch, mode):
+    monkeypatch.setenv("AAVA_REMOTE_MEDIA_MODE", mode)
+    monkeypatch.setattr(outbound, "_find_media_ulaw_path", lambda _: None)
+    with pytest.raises(HTTPException, match="missing"):
+        outbound._media_content_revisions(["sound:ai-generated/missing-consent"])
+
+
+@pytest.mark.asyncio
+async def test_review_managed_signing_key_delete_cannot_restore_startup_key(media_env, monkeypatch, tmp_path):
+    from admin_ui.backend.api import config
+    key1, key2 = "startup-key-with-at-least-thirty-two-bytes", "rotated-key-with-at-least-thirty-two-bytes"
+    monkeypatch.setenv("AAVA_REMOTE_MEDIA_MODE", "http")
+    monkeypatch.setenv("AAVA_PBX_MEDIA_BASE_URL", "http://ava.invalid:3003/api/pbx-media")
+    monkeypatch.setenv("AAVA_PBX_MEDIA_SIGNING_KEY", key1)
+    path = tmp_path / ".env"
+    monkeypatch.setattr(config.settings, "ENV_PATH", str(path))
+    monkeypatch.setattr(config, "_credential_env_references", lambda: set())
+    assert remote_pbx_media.media_configuration_snapshot().signing_key == key1
+    await config.update_env({"AAVA_PBX_MEDIA_SIGNING_KEY": key2})
+    assert remote_pbx_media.media_configuration_snapshot().signing_key == key2
+    await config.update_env({"AAVA_PBX_MEDIA_SIGNING_KEY": None})
+    assert key1 not in path.read_text() and key2 not in path.read_text()
+    with pytest.raises(remote_pbx_media.RemoteMediaConfigurationError):
+        remote_pbx_media.media_configuration_snapshot()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["library", "voicemail", "consent"])
+async def test_review_upload_workers_are_bounded_and_do_not_occupy_default_executor(monkeypatch, route):
+    import threading
+    from services import bounded_io
+    entered, release = [], threading.Event()
+    def blocked(*args):
+        entered.append(args[0])
+        assert release.wait(2)
+        return "sound:fixture", "local"
+    monkeypatch.setattr(outbound, "_convert_and_persist_upload", blocked)
+    monkeypatch.setattr(outbound, "_get_outbound_store", lambda: SimpleNamespace())
+    tasks = []
+    for _ in range(8):
+        file = SimpleNamespace(filename="fixture.ulaw", read=AsyncMock(return_value=b"1234"))
+        operation = (outbound.upload_recording_to_library(file=file) if route == "library" else
+            getattr(outbound, "upload_" + route + "_media")("fixture", file=file))
+        tasks.append(asyncio.create_task(operation))
+    try:
+        for _ in range(100):
+            if len(entered) >= 4:
+                break
+            await asyncio.sleep(.001)
+        await asyncio.sleep(.02)
+        assert len(entered) == 4
+        assert await asyncio.wait_for(asyncio.to_thread(lambda: "database worker available"), .2) == "database worker available"
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        assert len(bounded_io._inflight) == 4
+    finally:
+        release.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        for _ in range(100):
+            if not bounded_io._inflight:
+                break
+            await asyncio.sleep(.005)
+        assert not bounded_io._inflight

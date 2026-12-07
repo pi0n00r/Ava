@@ -10,6 +10,7 @@ from src.core.outbound_config import campaign_media_revision
 from src.core.models import CallSession
 from src.core.session_store import SessionStore
 from src.engine import Engine, _outbound_attempt_stale_seconds
+from src.core.outbound_store import lead_call_revision
 from src.tools.context import PreCallContext
 from src.tools.http.generic_lookup import GenericHTTPLookupTool, HTTPLookupConfig
 
@@ -32,10 +33,18 @@ def _outbound_handoff_engine(outcome, presence):
     engine._outbound_forced_hangup_tasks = {}
     engine._seen_outbound_channels = set()
     engine._set_outbound_agent_channel_vars = AsyncMock()
+    variables = {}
+    async def write(channel, variable, value):
+        variables[variable] = str(value)
+        return True
+    async def read(method, resource, **kwargs):
+        if resource.endswith("/variable"):
+            return {"value": variables.get(kwargs.get("params", {}).get("variable"), "")}
+        raise AssertionError("Handoff must not be followed by a channel presence probe")
     engine.ari_client = SimpleNamespace(
-        set_channel_var=AsyncMock(return_value=True),
+        set_channel_var=AsyncMock(side_effect=write),
         continue_in_dialplan=AsyncMock(return_value=outcome),
-        send_command=AsyncMock(return_value=presence),
+        send_command=AsyncMock(side_effect=read),
         hangup_channel=AsyncMock(return_value=True),
     )
     engine.outbound_store = SimpleNamespace(
@@ -226,7 +235,7 @@ async def test_outbound_amd_handoff_retains_ownership_when_indeterminate(
     )
 
     assert ("channel-1" in engine._outbound_awaiting_amd_channel_ids) is guard_retained
-    engine.ari_client.send_command.assert_not_awaited()
+    assert all(c.args[1].endswith("/variable") for c in engine.ari_client.send_command.await_args_list)
     if guard_retained:
         engine.outbound_store.finish_attempt.assert_not_awaited()
         engine.ari_client.hangup_channel.assert_not_awaited()
@@ -246,9 +255,6 @@ async def test_outbound_amd_handoff_exceptions_retain_guard():
     engine.ari_client.continue_in_dialplan.side_effect = RuntimeError(
         "continue response lost"
     )
-    engine.ari_client.send_command.side_effect = RuntimeError(
-        "presence probe unavailable"
-    )
 
     await engine._handle_outbound_answered(
         "channel-1",
@@ -257,7 +263,7 @@ async def test_outbound_amd_handoff_exceptions_retain_guard():
     )
 
     assert "channel-1" in engine._outbound_awaiting_amd_channel_ids
-    engine.ari_client.send_command.assert_not_awaited()
+    assert all(c.args[1].endswith("/variable") for c in engine.ari_client.send_command.await_args_list)
     engine.outbound_store.finish_attempt.assert_not_awaited()
     engine.ari_client.hangup_channel.assert_not_awaited()
 
@@ -416,6 +422,7 @@ async def test_scheduler_uses_the_transactional_lease_campaign_snapshot(monkeypa
         routing_method="ai_context",
         provider=None,
         expected_campaign=leased_campaign,
+        expected_lead_revision=lead_call_revision(engine.outbound_store.lease_pending_leads.return_value[0]),
         expected_lease_updated_at="lease-lead-generation",
         expected_lease_token="lease-token-1",
     )

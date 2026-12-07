@@ -341,3 +341,52 @@ async def test_recode_late_durable_finish_is_idempotent_and_different_finish_rej
     assert owner.fd is None and not owner.path.exists()
     with pytest.raises(OSError):
         await journal.run(owner.finish, {RESOURCE}, set())
+
+
+def test_review_hung_filesystem_worker_does_not_block_process_exit():
+    code = """
+import asyncio, threading, time
+from services import bounded_io
+async def main():
+    try:
+        await bounded_io.run(threading.Event().wait, deadline=time.monotonic()+.03)
+    except TimeoutError:
+        pass
+    assert len(bounded_io._inflight) == 1
+asyncio.run(main())
+"""
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=2)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.asyncio
+async def test_review_queued_settlement_cannot_recreate_finished_journal(monkeypatch):
+    import asyncio
+    import threading
+    owner = journal.create((RESOURCE,), None, CONNECTION)
+    entered, release = threading.Event(), threading.Event()
+    flush = owner.flush_settlements
+    def blocked():
+        entered.set()
+        assert release.wait(2)
+        flush()
+    monkeypatch.setattr(owner, "flush_settlements", blocked)
+    finishing = asyncio.create_task(journal.run(owner.finish, set(), set()))
+    await asyncio.to_thread(entered.wait, 1)
+    settling = asyncio.create_task(journal.run(owner.settled, RESOURCE, evidence="delete_ack"))
+    try:
+        for _ in range(100):
+            if owner._io_pending == 2:
+                break
+            await asyncio.sleep(.001)
+        assert owner._io_pending == 2
+        release.set()
+        await finishing
+        with pytest.raises(OSError, match="finished"):
+            await settling
+        assert not owner.path.exists()
+        assert owner.fd is None
+        assert journal.recover(CONNECTION) == []
+    finally:
+        release.set()
+        await asyncio.gather(finishing, settling, return_exceptions=True)

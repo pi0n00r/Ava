@@ -290,6 +290,8 @@ async def run(function, *args, deadline=None, **kwargs):
             acquired = owner._io_lock.acquire(timeout=max(0.001, deadline - time.monotonic()))
             if not acquired or time.monotonic() >= deadline:
                 raise TimeoutError("PBX journal owner is busy")
+            if owner._finished and function.__name__ != "finish":
+                raise OSError("PBX journal owner is finished")
             if owner.fd is None and not (function.__name__ == "finish" and owner._finished):
                 raise OSError("PBX journal owner is closed")
             return function(*args, **kwargs)
