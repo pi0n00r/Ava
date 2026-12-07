@@ -1,11 +1,13 @@
 """Offline regressions for the campaign checkbox through AMD completion."""
 
+from pathlib import Path
+import sqlite3
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from src.core.outbound_config import voicemail_drop_enabled
+from src.core.outbound_config import voicemail_drop_enabled, campaign_media_revision
 from src.core.outbound_store import OutboundStore
 from src.engine import Engine
 
@@ -21,6 +23,14 @@ def _make_engine(store, meta):
     engine = Engine.__new__(Engine)
     engine.config = SimpleNamespace(asterisk=SimpleNamespace(app_name="fixture"))
     engine.outbound_store = store
+    current = getattr(getattr(store, "get_campaign", None), "return_value", None)
+    if isinstance(current, dict):
+        try:
+            meta.setdefault("media_revision", campaign_media_revision(current))
+        except (TypeError, ValueError):
+            pass  # Deliberately corrupt fixtures must reach the rejection path.
+    if isinstance(store, SimpleNamespace) and not hasattr(store, "mark_lead_dialing"):
+        store.mark_lead_dialing = AsyncMock(return_value=True)
     engine._outbound_extension_identity = "1000"
     engine._outbound_pbx_type = "generic"
     engine._outbound_amd_context = "fixture-amd"
@@ -51,6 +61,64 @@ def _make_engine(store, meta):
 
 
 @pytest.mark.asyncio
+async def test_signed_http_media_uri_is_preserved_for_consent_and_voicemail():
+    uri = (
+        "sound:https://ava.example.invalid/api/pbx-media/"
+        + "b" * 64
+        + "/prompt.ulaw?signature="
+        + "a" * 64
+    )
+    assert "&" not in uri
+    meta = {
+        "attempt_id": "attempt",
+        "campaign_id": "campaign",
+        "lead_id": "lead",
+        "context": "default",
+    }
+    store = SimpleNamespace(
+        **{
+            name: AsyncMock()
+            for name in [
+                "set_attempt_channel",
+                "set_lead_state",
+                "set_attempt_gate_result",
+                "finish_attempt",
+            ]
+        }
+    )
+    engine = _make_engine(store, meta)
+    campaign = {
+        "id": "campaign",
+        "voicemail_drop_enabled": 0,
+        "consent_enabled": 1,
+        "consent_media_uri": uri,
+        "consent_timeout_seconds": 5,
+        "amd_options": {},
+    }
+
+    await engine._outbound_originate_attempt(
+        campaign,
+        {"id": "lead", "phone_number": "1001"},
+        "attempt",
+    )
+
+    channel_vars = engine.ari_client.originate_channel.await_args.kwargs["channel_vars"]
+    assert channel_vars["AAVA_CONSENT_PLAYBACK"] == uri.removeprefix("sound:")
+    assert await engine._play_outbound_voicemail("answered", uri) is True
+    assert engine.ari_client.play_media_on_channel_with_id.await_args.args[1] == uri
+
+
+def test_shipped_consent_dialplan_passes_complete_playback_variable_to_read():
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "admin_ui/frontend/src/pages/CallSchedulingPage.tsx"
+    ).read_text()
+
+    assert "Read(AAVA_CONSENT_DTMF,${AAVA_CONSENT_PLAYBACK},1)" in source
+    assert "playback=${AAVA_CONSENT_PLAYBACK}" not in source
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("amd_status", ["MACHINE", "NOTSURE"])
 @pytest.mark.parametrize("enabled", [False, True])
 async def test_saved_checkbox_api_sqlite_start_restart_and_amd(tmp_path, monkeypatch, enabled, amd_status):
@@ -58,8 +126,12 @@ async def test_saved_checkbox_api_sqlite_start_restart_and_amd(tmp_path, monkeyp
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
     from admin_ui.backend.api import outbound
+    from services import remote_pbx_media
 
     monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+    monkeypatch.setenv("PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setenv("AAVA_REMOTE_MEDIA_MODE", "local")
+    monkeypatch.setattr(remote_pbx_media, "MEDIA_ROOT", tmp_path / "media")
     db_path = str(tmp_path / "history.db")
     store = OutboundStore(db_path=db_path)
     monkeypatch.setattr(outbound, "_get_outbound_store", lambda: store)
@@ -71,6 +143,7 @@ async def test_saved_checkbox_api_sqlite_start_restart_and_amd(tmp_path, monkeyp
         response = await api.post("/outbound/campaigns", json={
             "name": "Synthetic toggle", "voicemail_drop_enabled": enabled,
             "voicemail_drop_media_uri": media, "consent_enabled": False,
+            "daily_window_start_local": "00:00", "daily_window_end_local": "00:00",
         })
         assert response.status_code == 200, response.text
         campaign_id = response.json()["id"]
@@ -93,16 +166,25 @@ async def test_saved_checkbox_api_sqlite_start_restart_and_amd(tmp_path, monkeyp
             response = await api.post(f"/outbound/campaigns/{campaign_id}/status", json={"status": status})
             assert response.status_code == 200, response.text
     lead = (await store.lease_pending_leads(campaign_id, limit=1))[0]
-    assert await store.mark_lead_dialing(lead["id"])
+    campaign = lead["_campaign_snapshot"]
     attempt_id = await store.create_attempt(campaign_id, lead["id"], context="default")
     meta = await store.get_active_attempt_runtime_context(attempt_id)
     engine = _make_engine(store, meta)
+    original_originate = engine.ari_client.originate_channel
+    async def checked_originate(*args, **kwargs):
+        with sqlite3.connect(db_path) as connection:
+            assert connection.execute("SELECT state FROM outbound_leads WHERE id=?", (lead["id"],)).fetchone()[0] == "dialing"
+            assert connection.execute("SELECT dialing_started_at_utc FROM outbound_attempts WHERE id=?", (attempt_id,)).fetchone()[0] is not None
+        return await original_originate(*args, **kwargs)
+    engine.ari_client.originate_channel = AsyncMock(side_effect=checked_originate)
     await engine._outbound_originate_attempt(campaign, lead, attempt_id)
     variables = engine.ari_client.originate_channel.await_args.kwargs["channel_vars"]
     assert variables["AAVA_VM_ENABLED"] == str(int(enabled))
     assert variables["__AAVA_VM_ENABLED"] == str(int(enabled))
     assert variables["AAVA_CONSENT_ENABLED"] == "0"
-    # Simulate an engine restart before answer: recover authoritative attempt data.
+    # A running attempt remains recoverable after its campaign is paused and
+    # the Engine restarts; pause blocks new leases, not terminal call handling.
+    await store.set_campaign_status(campaign_id, "paused")
     engine._outbound_attempt_meta_by_attempt_id.clear()
     engine._outbound_attempt_meta_by_channel_id.clear()
     await engine._handle_outbound_answered("answered", {"id": "answered"}, ["outbound", attempt_id])
@@ -164,7 +246,13 @@ async def test_disabled_voicemail_does_not_bypass_human_consent_gate(consent_res
     engine._handle_caller_stasis_start_hybrid = AsyncMock()
     await engine._handle_outbound_amd_result("answered", {}, ["outbound_amd", "attempt", "HUMAN", "", "", consent_result])
     assert store.finish_attempt.await_args.kwargs["outcome"] == f"consent_{consent_result}"
-    store.set_lead_state.assert_awaited_once_with("lead", state="canceled", last_outcome=f"consent_{consent_result}")
+    store.set_lead_state.assert_awaited_once_with(
+        "lead",
+        state="canceled",
+        last_outcome=f"consent_{consent_result}",
+        only_if_active=True,
+        expected_attempt_id="attempt",
+    )
     engine._handle_caller_stasis_start_hybrid.assert_not_awaited()
     engine.ari_client.play_media_on_channel_with_id.assert_not_awaited()
     engine.ari_client.hangup_channel.assert_awaited_once_with("answered")
@@ -502,8 +590,12 @@ async def test_restart_recent_unfinished_attempt_is_revisited_without_redial(tmp
     monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
     path = str(tmp_path / "history.db")
     store = OutboundStore(db_path=path)
-    campaign = await store.create_campaign({"name": "Synthetic restart", "voicemail_drop_enabled": False})
+    campaign = await store.create_campaign({
+        "name": "Synthetic restart", "voicemail_drop_enabled": False,
+        "daily_window_start_local": "00:00", "daily_window_end_local": "00:00",
+    })
     await store.import_leads_csv(campaign["id"], b"phone_number\n1001\n")
+    await store.set_campaign_status(campaign["id"], "running")
     lead = (await store.lease_pending_leads(campaign["id"], limit=1))[0]
     attempt = await store.create_attempt(campaign["id"], lead["id"])
     assert await store.mark_lead_dialing(lead["id"], attempt_id=attempt)
@@ -530,8 +622,13 @@ async def test_restart_recent_unfinished_attempt_is_revisited_without_redial(tmp
 async def test_sqlite_completion_recovery_is_idempotent_after_lost_write_ack(tmp_path, monkeypatch, enabled, failure):
     monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
     store = OutboundStore(db_path=str(tmp_path / "history.db"))
-    campaign = await store.create_campaign({"name": "Synthetic completion", "voicemail_drop_enabled": enabled, "voicemail_drop_media_uri": "sound:fixture"})
+    campaign = await store.create_campaign({
+        "name": "Synthetic completion", "voicemail_drop_enabled": enabled,
+        "voicemail_drop_media_uri": "sound:fixture",
+        "daily_window_start_local": "00:00", "daily_window_end_local": "00:00",
+    })
     await store.import_leads_csv(campaign["id"], b"phone_number\n1001\n")
+    await store.set_campaign_status(campaign["id"], "running")
     lead = (await store.lease_pending_leads(campaign["id"], limit=1))[0]
     attempt = await store.create_attempt(campaign["id"], lead["id"])
     assert await store.mark_lead_dialing(lead["id"], attempt_id=attempt)
@@ -601,8 +698,12 @@ async def test_destroyed_channel_releases_hangup_retry_but_keeps_failed_completi
 async def test_deleted_campaign_during_pending_completion_is_not_recreated(tmp_path, monkeypatch):
     monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
     store = OutboundStore(db_path=str(tmp_path / "history.db"))
-    campaign = await store.create_campaign({"name": "Synthetic deleted", "voicemail_drop_enabled": False})
+    campaign = await store.create_campaign({
+        "name": "Synthetic deleted", "voicemail_drop_enabled": False,
+        "daily_window_start_local": "00:00", "daily_window_end_local": "00:00",
+    })
     await store.import_leads_csv(campaign["id"], b"phone_number\n1001\n")
+    await store.set_campaign_status(campaign["id"], "running")
     lead = (await store.lease_pending_leads(campaign["id"], limit=1))[0]
     attempt = await store.create_attempt(campaign["id"], lead["id"])
     assert await store.mark_lead_dialing(lead["id"], attempt_id=attempt)
@@ -612,6 +713,7 @@ async def test_deleted_campaign_during_pending_completion_is_not_recreated(tmp_p
     monkeypatch.setattr(store, "finish_attempt", AsyncMock(side_effect=RuntimeError("synthetic DB unavailable")))
     await engine._handle_outbound_amd_result("answered", {}, ["outbound_amd", attempt, "MACHINE"])
     owner = engine._outbound_attempt_meta_by_attempt_id[attempt]
+    await store.set_campaign_status(campaign["id"], "paused")
     await store.delete_campaign(campaign["id"])
     monkeypatch.setattr(store, "finish_attempt", finish)
     owner["completion_retry_at"] = 0
@@ -650,8 +752,12 @@ async def test_stale_destroyed_continuation_cannot_overwrite_completed_sqlite_re
 
     monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
     store = OutboundStore(db_path=str(tmp_path / "history.db"))
-    campaign = await store.create_campaign({"name": "Destroyed continuation", "voicemail_drop_enabled": False})
+    campaign = await store.create_campaign({
+        "name": "Destroyed continuation", "voicemail_drop_enabled": False,
+        "daily_window_start_local": "00:00", "daily_window_end_local": "00:00",
+    })
     await store.import_leads_csv(campaign["id"], b"phone_number\n1001\n")
+    await store.set_campaign_status(campaign["id"], "running")
     lead = (await store.lease_pending_leads(campaign["id"], limit=1))[0]
     attempt = await store.create_attempt(campaign["id"], lead["id"])
     assert await store.mark_lead_dialing(lead["id"], attempt_id=attempt)
@@ -837,8 +943,12 @@ async def test_inflight_answer_lead_write_cannot_reset_completed_sqlite_lead(tmp
 
     monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
     store = OutboundStore(db_path=str(tmp_path / "history.db"))
-    campaign = await store.create_campaign({"name": "Late answer", "voicemail_drop_enabled": False})
+    campaign = await store.create_campaign({
+        "name": "Late answer", "voicemail_drop_enabled": False,
+        "daily_window_start_local": "00:00", "daily_window_end_local": "00:00",
+    })
     await store.import_leads_csv(campaign["id"], b"phone_number\n1001\n")
+    await store.set_campaign_status(campaign["id"], "running")
     lead = (await store.lease_pending_leads(campaign["id"], limit=1))[0]
     attempt = await store.create_attempt(campaign["id"], lead["id"])
     assert await store.mark_lead_dialing(lead["id"], attempt_id=attempt)

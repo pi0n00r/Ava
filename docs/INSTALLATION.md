@@ -1131,3 +1131,8 @@ asterisk -rx "dialplan reload"
   If no output, your CPU lacks the required instructions and the fix above is needed.
 
 For more advanced troubleshooting, refer to the project's main `README.md` or open an issue in the repository.
+
+
+### Remote PBX outbound recordings
+
+See [the remote PBX media contract](REMOTE_PBX_MEDIA.md) for delivery setup, durable probe recovery, and required no-call and caller-heard acceptance.

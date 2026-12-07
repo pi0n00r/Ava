@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.core.session_store import SessionStore
+from src.core.outbound_config import campaign_media_revision
 from src.engine import Engine
 
 
@@ -103,14 +104,20 @@ async def test_outbound_amd_human_path_marks_caller_before_attach(monkeypatch):
         async def set_attempt_gate_result(self, *args, **kwargs):
             return None
 
+        async def get_campaign(self, campaign_id):
+            assert campaign_id == "campaign-123"
+            return {"consent_enabled": 0, "default_context": "sales"}
+
         async def set_lead_state(self, *args, **kwargs):
             return None
 
     class _FakeAriClient:
         async def set_channel_var(self, *args, **kwargs):
-            return None
+            return True
 
     engine.outbound_store = _FakeOutboundStore()
+    for meta in engine._outbound_attempt_meta_by_attempt_id.values():
+        meta["media_revision"] = campaign_media_revision(await engine.outbound_store.get_campaign(meta["campaign_id"]))
     engine.ari_client = _FakeAriClient()
 
     async def _fake_handle_caller_stasis_start_hybrid(observed_channel_id, channel):
@@ -177,6 +184,8 @@ async def test_outbound_amd_machine_path_does_not_mark_caller(monkeypatch):
             hung_up.append(channel_id)
 
     engine.outbound_store = _FakeOutboundStore()
+    for meta in engine._outbound_attempt_meta_by_attempt_id.values():
+        meta["media_revision"] = campaign_media_revision(await engine.outbound_store.get_campaign(meta["campaign_id"]))
     engine.ari_client = _FakeAriClient()
     engine._ari_playback_waiters = {}
     async def complete_owned_playback(_channel, _uri, playback_id):

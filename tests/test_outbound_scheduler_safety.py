@@ -1,9 +1,12 @@
+import asyncio
+import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
+from src.core.outbound_config import campaign_media_revision
 from src.core.models import CallSession
 from src.core.session_store import SessionStore
 from src.engine import Engine, _outbound_attempt_stale_seconds
@@ -26,19 +29,28 @@ def _outbound_handoff_engine(outcome, presence):
     }
     engine._outbound_attempt_meta_by_channel_id = {}
     engine._outbound_attempt_amd = {}
+    engine._outbound_forced_hangup_tasks = {}
+    engine._seen_outbound_channels = set()
     engine._set_outbound_agent_channel_vars = AsyncMock()
     engine.ari_client = SimpleNamespace(
-        set_channel_var=AsyncMock(),
+        set_channel_var=AsyncMock(return_value=True),
         continue_in_dialplan=AsyncMock(return_value=outcome),
         send_command=AsyncMock(return_value=presence),
-        hangup_channel=AsyncMock(),
+        hangup_channel=AsyncMock(return_value=True),
     )
     engine.outbound_store = SimpleNamespace(
         set_attempt_channel=AsyncMock(),
         set_lead_state=AsyncMock(),
-        get_campaign=AsyncMock(return_value={}),
+        get_campaign=AsyncMock(
+            return_value={
+                "id": "campaign-1",
+                "voicemail_drop_enabled": 1,
+                "consent_enabled": 0,
+            }
+        ),
         finish_attempt=AsyncMock(),
     )
+    engine._outbound_attempt_meta_by_attempt_id["attempt-1"]["media_revision"] = campaign_media_revision(engine.outbound_store.get_campaign.return_value)
     return engine
 
 
@@ -53,6 +65,57 @@ def _campaign(**overrides):
     }
     campaign.update(overrides)
     return campaign
+
+
+def _scheduler_engine(poll_campaign, leased_campaign):
+    engine = Engine.__new__(Engine)
+    engine._outbound_cleanup_stale_attempts = AsyncMock()
+    engine._outbound_campaign_capacity = AsyncMock(return_value=(1, 0, 0))
+    engine._outbound_maybe_mark_campaign_completed = AsyncMock(return_value=False)
+    engine._outbound_last_dial_ts = {}
+    engine._outbound_last_campaign_error_log_ts = {}
+    engine._outbound_attempt_meta_by_attempt_id = {}
+    engine._outbound_agent_selector = lambda *_args: ("default", "ai_context")
+    engine.transport_orchestrator = SimpleNamespace(
+        get_context_config=lambda *_args: None
+    )
+    engine.providers = {}
+    engine._outbound_originate_attempt = AsyncMock()
+    engine.outbound_store = SimpleNamespace(
+        list_running_campaigns=AsyncMock(return_value=[poll_campaign]),
+        lease_pending_leads=AsyncMock(
+            return_value=[
+                {
+                    "id": "lead-1",
+                    "phone_number": "+15551230001",
+                    "updated_at_utc": "lease-lead-generation",
+                    "lease_token": "lease-token-1",
+                    "_campaign_snapshot": leased_campaign,
+                }
+            ]
+        ),
+        create_attempt=AsyncMock(return_value="attempt-1"),
+        mark_lead_dialing=AsyncMock(return_value=True),
+        release_leased_lead=AsyncMock(return_value=True),
+        finish_attempt=AsyncMock(),
+    )
+    return engine
+
+
+async def _run_one_scheduler_tick(engine, monkeypatch):
+    sleeps = 0
+
+    async def bounded_sleep(_seconds):
+        nonlocal sleeps
+        sleeps += 1
+        if sleeps > 1:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(
+        "src.engine.asyncio",
+        SimpleNamespace(sleep=bounded_sleep, CancelledError=asyncio.CancelledError, create_task=asyncio.create_task, shield=asyncio.shield),
+    )
+    await engine._outbound_scheduler_loop()
 
 
 def test_scheduled_outbound_metadata_populates_called_number_for_pre_call_lookup():
@@ -172,6 +235,7 @@ async def test_outbound_amd_handoff_retains_ownership_when_indeterminate(
             "attempt-1",
             outcome="error",
             error_message="continueInDialplan failed",
+            only_if_unfinished=True,
         )
         engine.ari_client.hangup_channel.assert_awaited_once_with("channel-1")
 
@@ -321,6 +385,158 @@ def test_campaign_window_enforces_absolute_boundaries():
     assert not engine._outbound_campaign_in_window(
         campaign, datetime(2026, 7, 19, 14, 1, tzinfo=timezone.utc)
     )
+
+
+@pytest.mark.asyncio
+async def test_scheduler_uses_the_transactional_lease_campaign_snapshot(monkeypatch):
+    poll_campaign = _campaign(
+        status="running",
+        daily_window_start_local="00:00",
+        daily_window_end_local="00:00",
+        updated_at_utc="poll-generation",
+        max_concurrent=1,
+        min_interval_seconds_between_calls=0,
+        default_context="default",
+        agent_routing_method="ai_context",
+    )
+    leased_campaign = {
+        **poll_campaign,
+        "updated_at_utc": "lease-generation",
+        "default_context": "leased-default",
+    }
+    engine = _scheduler_engine(poll_campaign, leased_campaign)
+
+    engine._outbound_agent_selector = lambda campaign, lead: (campaign["default_context"], campaign["agent_routing_method"])
+    await _run_one_scheduler_tick(engine, monkeypatch)
+
+    engine.outbound_store.create_attempt.assert_awaited_once_with(
+        "campaign-1",
+        "lead-1",
+        context="leased-default",
+        routing_method="ai_context",
+        provider=None,
+        expected_campaign=leased_campaign,
+        expected_lease_updated_at="lease-lead-generation",
+        expected_lease_token="lease-token-1",
+    )
+    engine.outbound_store.mark_lead_dialing.assert_not_awaited()
+    engine.outbound_store.release_leased_lead.assert_not_awaited()
+    engine._outbound_originate_attempt.assert_awaited_once()
+    assert engine._outbound_originate_attempt.await_args.args[0] == leased_campaign
+
+
+@pytest.mark.asyncio
+async def test_scheduler_rejects_a_lease_snapshot_outside_its_current_window(
+    monkeypatch,
+):
+    poll_campaign = _campaign(
+        status="running",
+        daily_window_start_local="00:00",
+        daily_window_end_local="00:00",
+        max_concurrent=1,
+        min_interval_seconds_between_calls=0,
+        default_context="default",
+        agent_routing_method="ai_context",
+    )
+    leased_campaign = {
+        **poll_campaign,
+        "run_end_at_utc": "2000-01-01T00:00:00Z",
+    }
+    engine = _scheduler_engine(poll_campaign, leased_campaign)
+
+    await _run_one_scheduler_tick(engine, monkeypatch)
+
+    engine.outbound_store.lease_pending_leads.assert_awaited_once()
+    engine.outbound_store.create_attempt.assert_not_awaited()
+    engine.outbound_store.mark_lead_dialing.assert_not_awaited()
+    engine._outbound_originate_attempt.assert_not_awaited()
+    engine.outbound_store.release_leased_lead.assert_awaited_once_with(
+        "lead-1",
+        expected_lease_token="lease-token-1",
+        reason="Campaign calling window changed before dialing",
+    )
+
+
+@pytest.mark.asyncio
+async def test_scheduler_rechecks_capacity_after_the_transactional_lease(
+    monkeypatch,
+):
+    poll_campaign = _campaign(
+        status="running",
+        daily_window_start_local="00:00",
+        daily_window_end_local="00:00",
+        max_concurrent=1,
+        min_interval_seconds_between_calls=0,
+    )
+    engine = _scheduler_engine(poll_campaign, dict(poll_campaign))
+    engine._outbound_campaign_capacity = AsyncMock(
+        side_effect=[(1, 0, 0), (0, 1, 0)]
+    )
+
+    await _run_one_scheduler_tick(engine, monkeypatch)
+
+    engine.outbound_store.create_attempt.assert_not_awaited()
+    engine._outbound_originate_attempt.assert_not_awaited()
+    engine.outbound_store.release_leased_lead.assert_awaited_once_with(
+        "lead-1",
+        expected_lease_token="lease-token-1",
+        reason="Campaign concurrency or pacing changed before dialing",
+    )
+
+
+@pytest.mark.asyncio
+async def test_scheduler_rechecks_pacing_from_the_transactional_lease(
+    monkeypatch,
+):
+    poll_campaign = _campaign(
+        status="running",
+        daily_window_start_local="00:00",
+        daily_window_end_local="00:00",
+        max_concurrent=1,
+        min_interval_seconds_between_calls=0,
+    )
+    leased_campaign = {
+        **poll_campaign,
+        "min_interval_seconds_between_calls": 60,
+    }
+    engine = _scheduler_engine(poll_campaign, leased_campaign)
+    engine._outbound_last_dial_ts["campaign-1"] = time.time()
+
+    await _run_one_scheduler_tick(engine, monkeypatch)
+
+    engine.outbound_store.create_attempt.assert_not_awaited()
+    engine._outbound_originate_attempt.assert_not_awaited()
+    engine.outbound_store.release_leased_lead.assert_awaited_once_with(
+        "lead-1",
+        expected_lease_token="lease-token-1",
+        reason="Campaign concurrency or pacing changed before dialing",
+    )
+
+
+@pytest.mark.asyncio
+async def test_scheduler_releases_lease_when_attempt_admission_is_rejected(
+    monkeypatch,
+):
+    campaign = _campaign(
+        status="running",
+        daily_window_start_local="00:00",
+        daily_window_end_local="00:00",
+        max_concurrent=1,
+        min_interval_seconds_between_calls=0,
+    )
+    engine = _scheduler_engine(campaign, dict(campaign))
+    engine.outbound_store.create_attempt.return_value = None
+
+    await _run_one_scheduler_tick(engine, monkeypatch)
+
+    engine.outbound_store.mark_lead_dialing.assert_not_awaited()
+    engine._outbound_originate_attempt.assert_not_awaited()
+    engine.outbound_store.release_leased_lead.assert_awaited_once_with(
+        "lead-1",
+        expected_lease_token="lease-token-1",
+        reason="Campaign or lease changed before attempt creation",
+    )
+    assert engine._outbound_attempt_meta_by_attempt_id == {}
 
 
 def test_stale_attempt_timeout_uses_one_validated_default(monkeypatch):
@@ -477,3 +693,37 @@ async def test_campaign_capacity_is_independent_between_campaigns():
 
     assert await engine._outbound_campaign_capacity("campaign-a", 2) == (1, 1, 0)
     assert await engine._outbound_campaign_capacity("campaign-b", 3) == (2, 1, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("inserted", ["late-attempt", None])
+async def test_cancelled_scheduler_retains_late_attempt_insert_owner(inserted):
+    campaign = _campaign(voicemail_drop_enabled=0)
+    engine = _scheduler_engine(campaign, campaign)
+    engine._outbound_campaign_in_window = lambda *args: True
+    engine._outbound_release_prepared_attempt = AsyncMock()
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def create(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return inserted
+    engine.outbound_store.create_attempt = create
+    task = asyncio.create_task(engine._outbound_scheduler_loop())
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        task.cancel()
+        await asyncio.wait_for(task, 1)
+        assert engine._outbound_preparation_cleanup_tasks
+        engine._outbound_originate_attempt.assert_not_awaited()
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*tuple(engine._outbound_preparation_cleanup_tasks)), 1)
+        if inserted:
+            assert engine._outbound_release_prepared_attempt.await_args.args[1] == inserted
+        else:
+            engine.outbound_store.release_leased_lead.assert_awaited_once()
+            assert engine.outbound_store.release_leased_lead.await_args.kwargs["expected_lease_token"] == "lease-token-1"
+        engine._outbound_originate_attempt.assert_not_awaited()
+    finally:
+        release.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

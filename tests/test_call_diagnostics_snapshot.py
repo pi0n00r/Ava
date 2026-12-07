@@ -217,9 +217,11 @@ async def test_stasis_setup_failure_has_an_initial_diagnostics_snapshot():
     engine.vad_manager = None
     engine._cleanup_call = AsyncMock()
     captured = []
+    registered_sessions = []
 
     async def save(session, *, new=False):
         if new:
+            registered_sessions.append(session)
             captured.append(deepcopy(session.diagnostics_snapshot))
             return
         raise RuntimeError("fail after initial session registration")
@@ -237,4 +239,6 @@ async def test_stasis_setup_failure_has_an_initial_diagnostics_snapshot():
     engine._cleanup_call.assert_awaited_once_with(
         "setup-failure-call",
         force_caller_hangup=True,
+        expected_session=registered_sessions[0],
     )
+    assert engine._cleanup_call.await_args.kwargs["expected_session"].call_id == "setup-failure-call"
