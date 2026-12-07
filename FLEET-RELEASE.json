@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "project": "Ava",
   "release": "7.8.0",
-  "sourceCommit": "d9658e407713b8bcda4d7c0212a4a6681d9fe6e8",
-  "sourceTree": "1967e2b65732d90e93f7c7eca4d9940a0a6980d2",
+  "sourceCommit": "0cc235ff3015f1d128898d9b98434d38b19f8503",
+  "sourceTree": "19ec2436e2cb7f8702e751e2721b6879235c3011",
   "reconstructionBoundaryCommit": "ac59ca088cacd76d71291bf9bec6827c104f913f",
   "upstreamBaseCommit": "64df6909c865da3c067d4bc639b40241852339b5",
   "provenanceBridgeCommit": "4546da569ff13e07976a0cb34c1953a1b71a89dc",
@@ -30,7 +30,7 @@
     "6cdcc07d00b75dd36e6ad5ac06f5605038256cce",
     "c0862007919a299bf758ea32f7547339bf7f82cc"
   ],
-  "status": "source_tests_passed_final_review_pending",
+  "status": "final_review_findings_resolved_source_tests_passed",
   "withdrawnFleetFixes": [
     {
       "commit": "6ffb1218c532a62e385b23c419e6841ac9881fa1",
@@ -139,6 +139,15 @@
   "recodeBaseCommit": "1afc3629b700437dc253eeb4a7609ec4bb440056",
   "recodeCommits": [
     "8e1748a425745b9165f003840324c0623f02e093",
-    "d9658e407713b8bcda4d7c0212a4a6681d9fe6e8"
-  ]
+    "d9658e407713b8bcda4d7c0212a4a6681d9fe6e8",
+    "0cc235ff3015f1d128898d9b98434d38b19f8503"
+  ],
+  "finalReview": {
+    "pullRequest": "https://github.com/pi0n00r/Ava/pull/2",
+    "reviewId": 6218353423,
+    "reviewedCommit": "b50a82067036575682c09d53879735b38b8f066e",
+    "correctionCommit": "0cc235ff3015f1d128898d9b98434d38b19f8503",
+    "furtherReviewRequested": false,
+    "operatorDirectedFinalReview": true
+  }
 }
