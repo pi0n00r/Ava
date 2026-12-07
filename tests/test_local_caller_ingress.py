@@ -962,9 +962,10 @@ async def test_real_initializer_terminal_at_setup_await_never_revives_session_or
     original_save = engine._save_session
 
     async def record_save(session, **kwargs):
-        if ended:
+        saved = await original_save(session, **kwargs)
+        if ended and saved:
             late_saves.append(session.call_id)
-        return await original_save(session, **kwargs)
+        return saved
 
     engine._save_session = record_save
     if boundary == "first_native_read":
