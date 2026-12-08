@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Restore native G.722 detection for Ava agent audio profiles: an exact negotiated G.722 format selects the configured 16 kHz AudioSocket profile; narrowband or ambiguous formats retain the 8 kHz baseline. The codec route had disappeared during the maintained-source transition while its local configuration remained.
+
 ## [7.8.1] - 2026-12-07
 
 ### Fixed

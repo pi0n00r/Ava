@@ -8657,8 +8657,9 @@ class Engine:
                 logger.debug("Transport profile hydration failed", call_id=caller_channel_id, exc_info=True)
 
             # Detect caller codec/sample-rate so downstream playback matches the trunk.
+            caller_native_codec = None
             try:
-                await self._detect_caller_codec(session, caller_channel_id)
+                caller_native_codec = await self._detect_caller_codec(session, caller_channel_id)
             except Exception:
                 logger.debug("Caller codec detection failed", call_id=caller_channel_id, exc_info=True)
 
@@ -8695,7 +8696,9 @@ class Engine:
                     or "completion_result" in verified_outbound
                 ):
                     raise _OutboundRoutingRejected("outbound owner retired before profile resolution")
-                if await self._resolve_audio_profile(session, caller_channel_id) is False:
+                if await self._resolve_audio_profile(
+                    session, caller_channel_id, native_codec=caller_native_codec
+                ) is False:
                     return
             except _OutboundRoutingRejected:
                 if (getattr(self, "_outbound_attempt_meta_by_channel_id", {}).get(caller_channel_id) is verified_outbound
@@ -23616,9 +23619,10 @@ class Engine:
         except Exception:
             pass
 
-    async def _detect_caller_codec(self, session: CallSession, channel_id: str) -> None:
-        """Inspect the caller channel via ARI and record its audio format/sample-rate."""
+    async def _detect_caller_codec(self, session: CallSession, channel_id: str) -> Optional[str]:
+        """Record the format and return only the negotiated native codec."""
         preferred_fmt: Optional[str] = None
+        native_fmt: Optional[str] = None
         variables = (
             "CHANNEL(audionativeformat)",
             "CHANNEL(audioreadformat)",
@@ -23639,6 +23643,8 @@ class Engine:
                 value = (resp.get("value") or "").strip()
                 if value:
                     preferred_fmt = value
+                    if variable == "CHANNEL(audionativeformat)":
+                        native_fmt = value
                     break
 
         canonical_fmt, sample_rate, reported = self._normalize_audio_format(preferred_fmt)
@@ -23660,6 +23666,8 @@ class Engine:
             )
         except Exception:
             pass
+
+        return native_fmt
 
     @staticmethod
     def _normalize_audio_format(raw_format: Optional[str]) -> Tuple[str, int, str]:
@@ -23707,7 +23715,9 @@ class Engine:
 
         return canonical, sample_rate, reported
 
-    async def _resolve_audio_profile(self, session: CallSession, channel_id: str) -> None:
+    async def _resolve_audio_profile(
+        self, session: CallSession, channel_id: str, native_codec: Optional[str] = None
+    ) -> None:
         """
         P1: Resolve audio profile using TransportOrchestrator.
         
@@ -24051,7 +24061,7 @@ class Engine:
         try:
             # Pass provider config so orchestrator can read actual provider requirements
             provider_cfg = getattr(provider, "config", None) if provider else None
-            transport = self.transport_orchestrator.resolve_transport(
+            transport_kwargs = dict(
                 provider_name=provider_name,
                 provider_caps=provider_caps,
                 channel_vars=channel_vars,
@@ -24063,6 +24073,9 @@ class Engine:
                 # same agent for audio-profile lookup as for prompt/tools (Finding 1).
                 routing_method=session.routing_method,
             )
+            if native_codec is not None:
+                transport_kwargs["native_codec"] = native_codec
+            transport = self.transport_orchestrator.resolve_transport(**transport_kwargs)
 
             if (
                 getattr(self.config, "audio_transport", "audiosocket") == "audiosocket"

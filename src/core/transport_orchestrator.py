@@ -66,6 +66,7 @@ class AudioProfile:
     chunk_ms: str | int = "auto"
     idle_cutoff_ms: int = 1200
     talk_detect_talking_threshold: Optional[int] = None
+    g722_profile: Optional[str] = None
 
 
 @dataclass
@@ -220,6 +221,7 @@ class TransportOrchestrator:
     
     def __init__(self, config: Dict[str, Any]):
         self.profiles = self._load_profiles(config)
+        self._validate_g722_profiles()
         self.contexts = self._load_contexts(config)
         self.default_profile_name = config.get('profiles', {}).get('default', 'telephony_ulaw_8k')
 
@@ -269,12 +271,40 @@ class TransportOrchestrator:
                     talk_detect_talking_threshold=profile_dict.get(
                         'talk_detect_talking_threshold'
                     ),
+                    g722_profile=profile_dict.get('g722_profile'),
                 )
                 logger.debug("Loaded audio profile", name=name, profile=profiles[name])
             except Exception as exc:
                 logger.warning("Failed to load audio profile", name=name, error=str(exc))
         
         return profiles
+
+    def _validate_g722_profiles(self) -> None:
+        """Reject broken codec routes before a call can select them."""
+        for profile in self.profiles.values():
+            target_name = profile.g722_profile
+            if target_name is None:
+                continue
+            target = self.profiles.get(target_name) if isinstance(target_name, str) else None
+            if target is None:
+                raise ValueError(f"Profile {profile.name!r} has unknown g722_profile {target_name!r}")
+            wire = target.transport_out
+            if wire.get('encoding') != 'slin16' or wire.get('sample_rate_hz') != 16000:
+                raise ValueError(f"Profile {profile.name!r} g722_profile must use slin16@16000")
+
+    @staticmethod
+    def _is_native_g722(native_codec: Optional[str]) -> bool:
+        """Accept only one positively identified native G.722 format."""
+        token = str(native_codec or '').strip().lower()
+        while token.startswith('(') and token.endswith(')'):
+            token = token[1:-1].strip()
+        return token in {'g722', 'g.722'}
+
+    def _profile_for_native_codec(self, profile_name: str, native_codec: Optional[str]) -> str:
+        profile = self.profiles.get(profile_name)
+        if profile and profile.g722_profile and self._is_native_g722(native_codec):
+            return profile.g722_profile
+        return profile_name
     
     def _load_contexts(self, config: Dict[str, Any]) -> Dict[str, ContextConfig]:
         """Load context mappings from YAML config."""
@@ -386,6 +416,7 @@ class TransportOrchestrator:
         provider_config: Optional[Any] = None,
         resolved_context: Optional[str] = None,
         routing_method: Optional[str] = None,
+        native_codec: Optional[str] = None,
     ) -> TransportProfile:
         """
         Resolve transport profile for a call.
@@ -412,7 +443,7 @@ class TransportOrchestrator:
         """
         # Step 1: Resolve profile name with precedence
         profile_name, context_name = self._resolve_profile_name(
-            channel_vars, resolved_context, routing_method)
+            channel_vars, resolved_context, routing_method, native_codec)
         profile = self.profiles.get(profile_name)
         
         if not profile:
@@ -447,6 +478,7 @@ class TransportOrchestrator:
         channel_vars: Dict[str, str],
         resolved_context: Optional[str] = None,
         routing_method: Optional[str] = None,
+        native_codec: Optional[str] = None,
     ) -> tuple[str, Optional[str]]:
         """
         Resolve profile name from channel vars with precedence.
@@ -475,7 +507,7 @@ class TransportOrchestrator:
                 profile=profile_name,
                 context=context_name,
             )
-            return profile_name, context_name
+            return self._profile_for_native_codec(profile_name, native_codec), context_name
 
         # Precedence 2: context maps to a context config (DB-aware) with a profile
         if context_name:
@@ -486,12 +518,12 @@ class TransportOrchestrator:
                     context=context_name,
                     profile=context.profile,
                 )
-                return context.profile, context_name
+                return self._profile_for_native_codec(context.profile, native_codec), context_name
 
         # Precedence 3: Default from YAML
         profile_name = self.default_profile_name
         logger.debug("Profile from config default", profile=profile_name)
-        return profile_name, context_name
+        return self._profile_for_native_codec(profile_name, native_codec), context_name
     
     def _negotiate_formats(
         self,

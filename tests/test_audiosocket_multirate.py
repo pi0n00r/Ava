@@ -260,6 +260,119 @@ def test_companded_profile_does_not_inherit_global_wideband_format():
     assert (legacy.wire_encoding, legacy.wire_sample_rate) == ("slin", 8000)
 
 
+def _g722_routing_config():
+    config = _orchestrator_config()
+    config["profiles"]["wideband_pipeline_slin8"] = {
+        "internal_rate_hz": 16000,
+        "transport_out": {"encoding": "slin", "sample_rate_hz": 8000},
+        "provider_pref": {},
+        "g722_profile": "wideband_pcm_16k",
+    }
+    return config
+
+
+@pytest.mark.parametrize(
+    ("native_codec", "expected_profile", "expected_rate"),
+    [
+        ("(g722)", "wideband_pcm_16k", 16000),
+        ("G.722", "wideband_pcm_16k", 16000),
+        ("(ulaw)", "wideband_pipeline_slin8", 8000),
+        ("(alaw)", "wideband_pipeline_slin8", 8000),
+        ("(g722|ulaw)", "wideband_pipeline_slin8", 8000),
+        (None, "wideband_pipeline_slin8", 8000),
+    ],
+)
+def test_g722_route_requires_exact_native_codec(
+    native_codec, expected_profile, expected_rate
+):
+    orchestrator = TransportOrchestrator(_g722_routing_config())
+    selected = orchestrator.resolve_transport(
+        "local_hybrid",
+        None,
+        {"AI_AUDIO_PROFILE": "wideband_pipeline_slin8"},
+        native_codec=native_codec,
+    )
+
+    assert selected.profile_name == expected_profile
+    assert selected.wire_sample_rate == expected_rate
+    assert selected.wire_encoding == ("slin16" if expected_rate == 16000 else "slin")
+
+
+def test_g722_route_rejects_missing_or_narrowband_target():
+    config = _g722_routing_config()
+    config["profiles"]["wideband_pipeline_slin8"]["g722_profile"] = "missing"
+    with pytest.raises(ValueError, match="unknown g722_profile"):
+        TransportOrchestrator(config)
+
+    config["profiles"]["wideband_pipeline_slin8"]["g722_profile"] = "telephony_ulaw_8k"
+    with pytest.raises(ValueError, match="must use slin16@16000"):
+        TransportOrchestrator(config)
+
+
+def test_agent_profile_g722_upgrade_requests_native_local_tts_wideband():
+    orchestrator = TransportOrchestrator(_g722_routing_config())
+    orchestrator.get_context_config = lambda *_args: SimpleNamespace(
+        profile="wideband_pipeline_slin8"
+    )
+    selected = orchestrator.resolve_transport(
+        "local_hybrid",
+        None,
+        {"AI_AGENT": "aimee"},
+        resolved_context="aimee",
+        routing_method="ai_agent",
+        native_codec="(g722)",
+    )
+    pipeline = SimpleNamespace(
+        pipeline_name="local_hybrid",
+        tts_options={"format": {"encoding": "mulaw", "sample_rate": 8000}},
+        tts_adapter=SimpleNamespace(
+            wideband_output_format={"encoding": "linear16", "sample_rate": 16000}
+        ),
+    )
+    session = SimpleNamespace(call_id="call-g722", transport_profile=selected)
+    engine = Engine.__new__(Engine)
+
+    engine._apply_pipeline_output_resampler_policy(session, pipeline)
+
+    assert selected.profile_name == "wideband_pcm_16k"
+    assert selected.wire_sample_rate == 16000
+    assert pipeline.tts_options["format"] == {
+        "encoding": "linear16",
+        "sample_rate": 16000,
+    }
+    assert pipeline.tts_options["_wideband_output_applied"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("native_value", "read_value", "expected"),
+    [
+        ("(g722)", "", "(g722)"),
+        ("(ulaw)", "", "(ulaw)"),
+        ("", "slin16", None),
+    ],
+)
+async def test_codec_detection_exposes_native_not_transcoded_read_format(
+    native_value, read_value, expected
+):
+    engine = Engine.__new__(Engine)
+
+    async def read_variable(method, path, params):
+        assert method == "GET"
+        assert path == "channels/chan-codec/variable"
+        variable = params["variable"]
+        return {"value": native_value if variable == "CHANNEL(audionativeformat)" else read_value}
+
+    engine.ari_client = SimpleNamespace(send_command=AsyncMock(side_effect=read_variable))
+    engine._update_transport_profile = AsyncMock()
+    session = SimpleNamespace(call_id="chan-codec")
+
+    detected = await engine._detect_caller_codec(session, "chan-codec")
+
+    assert detected == expected
+    engine._update_transport_profile.assert_awaited_once()
+
+
 def test_externalmedia_does_not_select_provider_wideband_capabilities():
     config = _orchestrator_config()
     config["audio_transport"] = "externalmedia"
