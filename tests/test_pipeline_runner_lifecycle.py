@@ -2537,3 +2537,37 @@ async def test_pipeline_terminal_tool_routes_captured_survey_after_farewell(monk
         assert session.completion_action['audio_drained'] is drained
     finally:
         await engine._cleanup_call(session.call_id)
+
+
+@pytest.mark.asyncio
+async def test_memo_readback_has_real_350ms_pcm_lead_time_after_i_have():
+    engine = Engine.__new__(Engine)
+    manager = _DrainingStreamingStub()
+    engine.streaming_playback_manager = manager
+
+    class MemoTTS(TTSComponent):
+        def __init__(self):
+            self.texts = []
+
+        async def synthesize(self, call_id, text, options):
+            self.texts.append(text)
+            yield b"head" if len(self.texts) == 1 else b"tail"
+
+    tts = MemoTTS()
+    pipeline = SimpleNamespace(
+        tts_adapter=tts,
+        tts_options={"format": {"encoding": "slin", "sample_rate_hz": 16000}},
+    )
+    await engine._stream_pipeline_tts_text(
+        "call-tool",
+        SimpleNamespace(),
+        pipeline,
+        "For Gary. I have: “The sky is blue.” Is that right?",
+        pause_after_prefix="I have:",
+        pause_ms=350,
+    )
+    assert tts.texts == [
+        "For Gary. I have:",
+        "“The sky is blue.” Is that right?",
+    ]
+    assert manager.drained == [b"head", b"\x00" * 11200, b"tail"]

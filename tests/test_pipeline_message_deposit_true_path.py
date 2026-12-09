@@ -256,6 +256,13 @@ async def _wait_until(predicate, timeout=3.0):
         await asyncio.sleep(0.01)
 
 
+def _readback_count(spoken_parts, readback):
+    before, marker, after = readback.partition("I have:")
+    assert marker and after.strip()
+    expected = [before + marker, after.lstrip()]
+    return sum(spoken_parts[i:i + 2] == expected for i in range(len(spoken_parts) - 1))
+
+
 @pytest.mark.parametrize(
     "via_followup,direct_confirmation,outcome",
     [
@@ -635,8 +642,8 @@ async def test_exact_pipeline_worker_uses_local_http_and_real_audiosocket(
         assert requests == []
         assert llm.calls + llm.stream_calls == 1
         await stt.results.put("The sky is blue.")
-        exact_readback = "For Gary. I have: “The sky is blue.” Is that right? Say yes to deposit it, or tell me what to change."
-        await _wait_until(lambda: exact_readback in tts.texts)
+        exact_readback = "For Gary. I have: “The sky is blue.” Is that right?"
+        await _wait_until(lambda: _readback_count(tts.texts, exact_readback) >= 1)
         await _wait_until(lambda: not engine.streaming_playback_manager.active_streams)
         assert requests == []
         assert llm.calls + llm.stream_calls == 1
@@ -645,8 +652,8 @@ async def test_exact_pipeline_worker_uses_local_http_and_real_audiosocket(
         await _wait_until(lambda: "I understand." in tts.texts)
         await _wait_until(lambda: not engine.streaming_playback_manager.active_streams)
         await stt.results.put("Leave that message for Gary.")
-        exact_readback = "For Gary. I have: “The blue notebook is on the desk.” Is that right? Say yes to deposit it, or tell me what to change."
-        await _wait_until(lambda: exact_readback in tts.texts)
+        exact_readback = "For Gary. I have: “The blue notebook is on the desk.” Is that right?"
+        await _wait_until(lambda: _readback_count(tts.texts, exact_readback) >= 1)
         await _wait_until(lambda: not engine.streaming_playback_manager.active_streams)
         assert requests == []
     else:
@@ -690,8 +697,8 @@ async def test_exact_pipeline_worker_uses_local_http_and_real_audiosocket(
             assert not any("Okay, thanks" in text for text in tts.texts)
         await _wait_until(lambda: not engine.streaming_playback_manager.active_streams)
         await stt.results.put("The sky is blue.")
-        exact_readback = "For Gary. I have: “The sky is blue.” Is that right? Say yes to deposit it, or tell me what to change."
-        await _wait_until(lambda: exact_readback in tts.texts)
+        exact_readback = "For Gary. I have: “The sky is blue.” Is that right?"
+        await _wait_until(lambda: _readback_count(tts.texts, exact_readback) >= 1)
         await _wait_until(lambda: not engine.streaming_playback_manager.active_streams)
 
     if observed_truncated_request:
@@ -717,7 +724,7 @@ async def test_exact_pipeline_worker_uses_local_http_and_real_audiosocket(
         assert guard.snapshot(call_id)["phase"] == "awaiting_confirmation"
         assert requests[0]["message"] == "The sky is blue."
         await stt.results.put("Change it to the sky is green.")
-        await _wait_until(lambda: "For Gary. I have: “the sky is green.” Is that right? Say yes to deposit it, or tell me what to change." in tts.texts)
+        await _wait_until(lambda: _readback_count(tts.texts, "For Gary. I have: “the sky is green.” Is that right?") >= 1)
         await _wait_until(lambda: not engine.streaming_playback_manager.active_streams)
         assert len(requests) == 1
         with pytest.raises(ValueError):
@@ -748,7 +755,7 @@ async def test_exact_pipeline_worker_uses_local_http_and_real_audiosocket(
         await _wait_until(lambda: guard.snapshot(call_id)["phase"] == "awaiting_message")
         await _wait_until(lambda: not engine.streaming_playback_manager.active_streams)
         await stt.results.put("The sky is blue.")
-        await _wait_until(lambda: tts.texts.count(exact_readback) == 2)
+        await _wait_until(lambda: _readback_count(tts.texts, exact_readback) == 2)
         await _wait_until(lambda: not engine.streaming_playback_manager.active_streams)
         assert len(requests) == 2
         with pytest.raises(ValueError):
@@ -790,7 +797,7 @@ async def test_exact_pipeline_worker_uses_local_http_and_real_audiosocket(
             with pytest.raises(ValueError):
                 guard.consume_confirmed_tool_parameters(call_id, {})
             await stt.results.put("Change it to the sky is green.")
-            await _wait_until(lambda: "For Gary. I have: “the sky is green.” Is that right? Say yes to deposit it, or tell me what to change." in tts.texts)
+            await _wait_until(lambda: _readback_count(tts.texts, "For Gary. I have: “the sky is green.” Is that right?") >= 1)
             await _wait_until(lambda: not engine.streaming_playback_manager.active_streams)
             assert len(requests) == 1
             await stt.results.put("Yes.")
