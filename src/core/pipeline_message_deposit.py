@@ -873,12 +873,19 @@ class PipelineMessageDepositGuard:
         state.confirmed_until = 0.0
         return True
 
+    def may_have_dispatched(self, call_id: str) -> bool:
+        """Conservatively identify a consumed or unresolved memo attempt."""
+        state = self._states.get(call_id)
+        return bool(state and (
+            state.dispatch_attempted
+            or state.phase in {"executing", "reconciling", "acknowledged"}
+            or state.dispatched_envelope is not None
+            or state.previous_dispatch is not None
+        ))
+
     def recover_pre_dispatch_failure(self, call_id: str) -> DepositDecision:
         """Restart one failed, unsent memo without granting a write."""
-        state = self._states.get(call_id)
-        if state and (state.phase in {"reconciling", "acknowledged"}
-                      or state.dispatched_envelope is not None
-                      or state.previous_dispatch is not None):
+        if self.may_have_dispatched(call_id):
             return DepositDecision(
                 kind="speak", text="I can't confirm whether that memo was saved.",
             )

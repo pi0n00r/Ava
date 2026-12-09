@@ -10540,10 +10540,11 @@ class Engine:
         may_have_dispatched: bool,
     ) -> None:
         """Give a truthful, terminal caller response without model continuation."""
-        if may_have_dispatched:
+        guard = self._pipeline_message_deposit_guard()
+        if may_have_dispatched or guard.may_have_dispatched(call_id):
             reply = "I can't confirm whether that memo was saved."
         elif caller_controls:
-            reply = self._pipeline_message_deposit_guard().recover_pre_dispatch_failure(call_id).text
+            reply = guard.recover_pre_dispatch_failure(call_id).text
         else:
             reply = "I haven't saved that memo."
         await self._maybe_speak_direct_pipeline_tool_result(
