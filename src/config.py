@@ -1388,7 +1388,8 @@ class StreamingConfig(BaseModel):
     greeting_min_start_ms: int = Field(default=0)
     # Hold the initial greeting until inbound media is confirmed, then send
     # this much silent media before the first spoken sample.  This protects the
-    # greeting from answer/bridge clipping without delaying later turns.
+    # greeting from answer/bridge clipping. The same interval separates a
+    # guarded memo readback preface from its dictated words.
     greeting_media_ready_delay_ms: int = Field(default=0, ge=0, le=2000)
     greeting_media_ready_timeout_ms: int = Field(default=1000, ge=0, le=5000)
     # ExternalMedia-specific: safety net timeout (ms) for RTP endpoint establishment.
