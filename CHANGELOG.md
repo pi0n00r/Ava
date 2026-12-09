@@ -7,9 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.8.3] - 2026-12-08
+
 ### Fixed
 
-- Keep a caller's memo request in the confirmation dialogue when a check-in or correction is misheard. If a deposit tool fails before dispatch, say that nothing was saved and ask for the recipient again; if a remote attempt may have started, state that its outcome is unknown. Neither path may claim a successful deposit without a verified result.
+- Keep a caller's memo request in the confirmation dialogue when a check-in or correction is misheard.
+- On a definite pre-dispatch memo failure, tell the caller nothing was saved and ask for the recipient again. When a prior attempt could have dispatched, report its outcome as uncertain. Do not claim a deposit succeeded without a verified result.
+
+Memo delivery acceptance still requires an owned end-to-end test. The release makes no new broad caller-acceptance or stable-promotion claim.
 
 ## [7.8.2] - 2026-12-08
 
