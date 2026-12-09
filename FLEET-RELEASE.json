@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "project": "Ava",
-  "release": "7.8.4",
-  "sourceCommit": "90059b3c0a9355ebc0097b08a46247cb5dee5783",
-  "sourceTree": "bc5c037b0913811ba8c876a107fbcbbf15347b59",
+  "release": "7.8.5",
+  "sourceCommit": "ee6bfdf7853dd492a145caf7d313fec17214cb45",
+  "sourceTree": "696c5f29a17ede538582324544af1f906a4f81e4",
   "reconstructionBoundaryCommit": "ac59ca088cacd76d71291bf9bec6827c104f913f",
   "upstreamBaseCommit": "64df6909c865da3c067d4bc639b40241852339b5",
   "provenanceBridgeCommit": "4546da569ff13e07976a0cb34c1953a1b71a89dc",
@@ -30,7 +30,7 @@
     "6cdcc07d00b75dd36e6ad5ac06f5605038256cce",
     "c0862007919a299bf758ea32f7547339bf7f82cc"
   ],
-  "status": "targeted_memo_confirmation_source_validated_live_delivery_pending",
+  "status": "memo_readback_speech_lead_source_validated_caller_acceptance_pending",
   "withdrawnFleetFixes": [
     {
       "commit": "6ffb1218c532a62e385b23c419e6841ac9881fa1",
@@ -165,6 +165,10 @@
     "sourceMergeCommit": "f7ea4650ac60111b399f17772c235e4dd9c51218",
     "liveDeliveryAcceptance": false,
     "confirmationFollowUpPullRequest": "https://github.com/pi0n00r/Ava/pull/10",
-    "confirmationFollowUpCommit": "90059b3c0a9355ebc0097b08a46247cb5dee5783"
+    "confirmationFollowUpCommit": "90059b3c0a9355ebc0097b08a46247cb5dee5783",
+    "readbackSourcePullRequest": "https://github.com/pi0n00r/Ava/pull/12",
+    "readbackSourceCommit": "5d316c324cc083f3607338dc7eb54b6094ddf6bd",
+    "leadTimeSourcePullRequest": "https://github.com/pi0n00r/Ava/pull/14",
+    "leadTimeSourceCommit": "ee6bfdf7853dd492a145caf7d313fec17214cb45"
   }
 }
