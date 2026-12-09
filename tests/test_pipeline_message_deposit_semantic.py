@@ -9,7 +9,7 @@ def test_semantic_draft_requires_fresh_confirmation_and_preserves_caller_words()
     decision = guard.propose_caller_message(
         "call-a", {"target": "Gary", "message": "the sky is blue"},
     )
-    assert decision.text == "For Gary. I have: “The sky is blue.” Is that right?"
+    assert decision.text == "For Gary. I have: “The sky is blue.” Is that right? Say yes to deposit it, or tell me what to change."
     with pytest.raises(ValueError, match="not_confirmed"):
         guard.consume_confirmed_tool_parameters("call-a", {})
     guard.decide("call-a", "Yes.", enabled=True, caller_controls=True)
@@ -30,7 +30,7 @@ def test_semantic_start_needs_no_literal_trigger_or_ai_after_selection(utterance
     with pytest.raises(ValueError, match="not_confirmed"):
         guard.consume_confirmed_tool_parameters("call-a", {})
     readback = guard.decide("call-a", "The sky is blue.", enabled=True)
-    assert readback.text == "For Gary. I have: “The sky is blue.” Is that right?"
+    assert readback.text == "For Gary. I have: “The sky is blue.” Is that right? Say yes to deposit it, or tell me what to change."
     guard.decide("call-a", "Yes.", enabled=True)
     assert guard.consume_confirmed_tool_parameters("call-a", {})["message"] == "The sky is blue."
 
@@ -78,7 +78,7 @@ def test_semantic_recipient_stays_audible_through_correction_and_cancel():
     assert "for Gary" in prompt.text
     guard.decide("call-a", "The sky is blue.", enabled=True)
     corrected = guard.decide("call-a", "Change it to the sky is green.", enabled=True)
-    assert corrected.text == "For Gary. I have: “the sky is green.” Is that right?"
+    assert corrected.text == "For Gary. I have: “the sky is green.” Is that right? Say yes to deposit it, or tell me what to change."
     guard.decide("call-a", "Cancel.", enabled=True)
     assert guard.snapshot("call-a") is None
     with pytest.raises(ValueError, match="not_confirmed"):
