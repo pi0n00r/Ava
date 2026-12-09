@@ -10605,14 +10605,22 @@ class Engine:
         ):
             return True
 
+        readback_pause = (
+            result.get("status") in {"guarded", "confirmation_required"}
+            and "I have: “" in direct_text
+            and direct_text.endswith("Is that right?")
+        )
         if self._pipeline_tts_uses_streaming(pipeline):
             try:
-                await self._stream_pipeline_tts_text(
-                    call_id,
-                    session,
-                    pipeline,
-                    direct_text,
-                )
+                if readback_pause:
+                    await self._stream_pipeline_tts_text(
+                        call_id, session, pipeline, direct_text,
+                        pause_after_prefix="I have:", pause_ms=350,
+                    )
+                else:
+                    await self._stream_pipeline_tts_text(
+                        call_id, session, pipeline, direct_text,
+                    )
             except _PipelinePlaybackInterrupted:
                 logger.info(
                     "Direct pipeline tool response interrupted",
@@ -11260,6 +11268,24 @@ class Engine:
             sample_rate = 8000
         return encoding, sample_rate
 
+    @staticmethod
+    def _pipeline_tts_silence_bytes(
+        encoding: str, sample_rate: int, duration_ms: int,
+    ) -> bytes:
+        # Use the playback manager's codec aliases before adding source-format silence.
+        canonical = StreamingPlaybackManager._canonicalize_encoding(encoding)
+        if canonical == "s16le":
+            canonical = "slin16"
+        sample = {
+            "slin": b"\x00\x00",
+            "slin16": b"\x00\x00",
+            "ulaw": b"\xff",
+            "alaw": b"\xd5",
+        }.get(canonical)
+        if sample is None or sample_rate <= 0 or not 0 < duration_ms <= 2000:
+            return b""
+        return sample * round(sample_rate * duration_ms / 1000)
+
     async def _stream_pipeline_tts_text(
         self,
         call_id: str,
@@ -11268,6 +11294,8 @@ class Engine:
         text: str,
         *,
         playback_type: str = "pipeline-tts",
+        pause_after_prefix: Optional[str] = None,
+        pause_ms: int = 0,
     ) -> Optional[str]:
         """Synthesize one pipeline response onto the call-owned media stream.
 
@@ -11295,13 +11323,28 @@ class Engine:
             source_encoding=source_encoding,
             source_sample_rate=source_rate,
         )
+        parts = [text]
+        silence = b""
+        if pause_after_prefix and 0 < pause_ms <= 2000:
+            before, marker, after = text.partition(pause_after_prefix)
+            if marker and after.strip():
+                silence = self._pipeline_tts_silence_bytes(
+                    source_encoding, source_rate, pause_ms
+                )
+                if silence:
+                    parts = [before + marker, after.lstrip()]
         try:
-            async for chunk in pipeline.tts_adapter.synthesize(
-                call_id, text, pipeline.tts_options
-            ):
-                if chunk:
+            for index, part in enumerate(parts):
+                async for chunk in pipeline.tts_adapter.synthesize(
+                    call_id, part, pipeline.tts_options
+                ):
+                    if chunk:
+                        await self._put_pipeline_stream_chunk(
+                            call_id, stream_id, stream_queue, chunk
+                        )
+                if index == 0 and silence:
                     await self._put_pipeline_stream_chunk(
-                        call_id, stream_id, stream_queue, chunk
+                        call_id, stream_id, stream_queue, silence
                     )
             await self._put_pipeline_stream_chunk(
                 call_id, stream_id, stream_queue, None

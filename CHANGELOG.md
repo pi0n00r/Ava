@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Shorten caller memo readback to a natural confirmation question and add a 350 ms speech lead between the readback preface and dictated words. The caller still has to confirm before the memo is sent.
+
 ## [7.8.4] - 2026-12-08
 
 ### Fixed

@@ -236,3 +236,29 @@ async def test_failed_message_deposit_returns_to_confirmation_state():
 
     assert handled is True
     assert guard.snapshot("call-failure")["phase"] == "awaiting_confirmation"
+
+
+@pytest.mark.asyncio
+async def test_memo_readback_uses_lead_time_and_no_scripted_yes_instruction():
+    engine = object.__new__(Engine)
+    engine.session_store = SimpleNamespace(upsert_call=AsyncMock())
+    engine._pipeline_output_allowed = MagicMock(return_value=True)
+    engine._pipeline_tts_uses_streaming = MagicMock(return_value=True)
+    engine._stream_pipeline_tts_text = AsyncMock()
+    session = SimpleNamespace(conversation_history=[])
+    pipeline = SimpleNamespace(tts_options={})
+    history = []
+    readback = "For Gary. I have: “The sky is blue.” Is that right?"
+
+    handled = await engine._maybe_speak_direct_pipeline_tool_result(
+        "call-memo", session, pipeline, history,
+        {"status": "guarded", "_direct_response_text": readback},
+    )
+
+    assert handled is True
+    engine._stream_pipeline_tts_text.assert_awaited_once_with(
+        "call-memo", session, pipeline, readback,
+        pause_after_prefix="I have:", pause_ms=350,
+    )
+    assert history[-1]["content"] == readback
+    assert "Say yes" not in history[-1]["content"]

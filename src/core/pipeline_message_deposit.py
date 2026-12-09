@@ -233,7 +233,7 @@ def _quoted_readback(value: str, target: str = "") -> str:
     # so caller-supplied curly quotes cannot terminate the spoken outer quote.
     safe = value.replace("“", '"').replace("”", '"')
     recipient = f"For {target}. " if target else ""
-    return f"{recipient}I have: “{safe}” Is that right? Say yes to deposit it, or tell me what to change."
+    return f"{recipient}I have: “{safe}” Is that right?"
 
 
 DecisionKind = Literal["pass", "speak", "suppress"]
