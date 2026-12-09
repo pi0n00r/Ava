@@ -1,0 +1,121 @@
+name: Prune superseded prerelease containers
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Delete the reviewed versions after a matching dry run
+        type: boolean
+        required: true
+        default: false
+      selection_sha256:
+        description: Selection digest printed by the dry run; required when apply is true
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: prune-prerelease-containers
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      APPLY: ${{ inputs.apply }}
+      EXPECTED_SELECTION: ${{ inputs.selection_sha256 }}
+    steps:
+      - name: Inventory and conditionally delete exact prerelease versions
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          owner = "pi0n00r"
+          packages = (
+              "ava-ai-engine", "ava-admin-ui", "ava-local-ai",
+              "ava-local-ai-gpu", "ava-starter-asterisk",
+          )
+          retired = {f"v7.8.{n}" for n in range(5)}
+          protected = {
+              "sha256:01ba5fc4b1cb34c5c01936d3b493e4da2f4c0e85447a6194100161ea998e27c5",
+              "sha256:c4a79c3a873565123e959c26cdeb3dbb43018287487e10f30c4474130c218551",
+              "sha256:1a58bccdea8e2b1a9f52cadd4a173c0cbac10718e4404053371e531092020d0f",
+              "sha256:fb7cfbf993c9c8ea6ceeac1639b95587e7e2bfc83cbdb275a09bd948b7e38095",
+              "sha256:44afe562e0aa95a2205e7410a288f99b7d3b1bd4bbfbba4c18e7cdc36d7a2194",
+          }
+          base = "https://api.github.com"
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+
+          def request(path, method="GET"):
+              req = urllib.request.Request(base + path, headers=headers, method=method)
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  data = response.read()
+                  return json.loads(data) if data else None
+
+          def versions(package):
+              result = []
+              page = 1
+              while True:
+                  path = f"/users/{owner}/packages/container/{urllib.parse.quote(package)}/versions?per_page=100&page={page}"
+                  items = request(path)
+                  result.extend(items)
+                  if len(items) < 100:
+                      return result
+                  page += 1
+                  if page > 20:
+                      raise RuntimeError("Unexpected package pagination")
+
+          selected = []
+          for package in packages:
+              for version in versions(package):
+                  tags = sorted(version.get("metadata", {}).get("container", {}).get("tags", []))
+                  digest = version.get("name", "")
+                  if not retired.intersection(tags):
+                      continue
+                  if digest in protected or any(tag in {"latest", "maintained", "stable", "v7.8.5"} for tag in tags):
+                      print("PROTECTED", package, version["id"], digest, tags)
+                      continue
+                  if any(tag not in retired and not re.fullmatch(r"sha-[0-9a-f]{7,40}", tag) for tag in tags):
+                      print("SHARED", package, version["id"], digest, tags)
+                      continue
+                  selected.append({"package": package, "id": version["id"], "digest": digest, "tags": tags})
+          selected.sort(key=lambda row: (row["package"], row["id"]))
+          canonical = json.dumps(selected, sort_keys=True, separators=(",", ":"))
+          selection_sha = hashlib.sha256(canonical.encode()).hexdigest()
+          print("SELECTION_SHA256", selection_sha)
+          print("SELECTION", json.dumps(selected, sort_keys=True))
+          if os.environ["APPLY"].lower() != "true":
+              print("DRY_RUN_ONLY")
+              raise SystemExit(0)
+          if not selected or os.environ["EXPECTED_SELECTION"] != selection_sha:
+              raise SystemExit("Selection changed or was not confirmed by a matching dry run")
+          for row in selected:
+              path = f"/users/{owner}/packages/container/{urllib.parse.quote(row['package'])}/versions/{row['id']}"
+              request(path, "DELETE")
+              print("DELETE_OK", row["package"], row["id"])
+          for attempt in range(6):
+              remaining = {(package, version["id"]) for package in packages for version in versions(package)}
+              if all((row["package"], row["id"]) not in remaining for row in selected):
+                  print("READBACK_OK", len(selected))
+                  break
+              time.sleep(5)
+          else:
+              raise SystemExit("Deletion readback incomplete")
+          PY
