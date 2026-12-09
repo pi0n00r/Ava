@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.8.4] - 2026-12-08
+
+### Fixed
+
+- Recognize targeted memo requests in the caller-owned deposit dialogue. Read back both the recipient and exact words, require a clear affirmative before dispatch, and answer pending status requests truthfully.
+- Accept a recipient correction without relying on a fixed name list; incidental or negated mentions do not start a deposit.
+
+Live mailbox delivery acceptance remains pending. This release makes no new broad caller-acceptance or stable-promotion claim.
+
 ## [7.8.3] - 2026-12-08
 
 ### Fixed

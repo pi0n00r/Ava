@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "project": "Ava",
-  "release": "7.8.3",
-  "sourceCommit": "f7ea4650ac60111b399f17772c235e4dd9c51218",
-  "sourceTree": "46b1033ebe68e9614ed8bf3313b274ea7d4a4233",
+  "release": "7.8.4",
+  "sourceCommit": "90059b3c0a9355ebc0097b08a46247cb5dee5783",
+  "sourceTree": "bc5c037b0913811ba8c876a107fbcbbf15347b59",
   "reconstructionBoundaryCommit": "ac59ca088cacd76d71291bf9bec6827c104f913f",
   "upstreamBaseCommit": "64df6909c865da3c067d4bc639b40241852339b5",
   "provenanceBridgeCommit": "4546da569ff13e07976a0cb34c1953a1b71a89dc",
@@ -30,7 +30,7 @@
     "6cdcc07d00b75dd36e6ad5ac06f5605038256cce",
     "c0862007919a299bf758ea32f7547339bf7f82cc"
   ],
-  "status": "memo_failure_recovery_source_reviewed_live_delivery_pending",
+  "status": "targeted_memo_confirmation_source_validated_live_delivery_pending",
   "withdrawnFleetFixes": [
     {
       "commit": "6ffb1218c532a62e385b23c419e6841ac9881fa1",
@@ -163,6 +163,8 @@
   "messageDepositRepair": {
     "sourcePullRequest": "https://github.com/pi0n00r/Ava/pull/8",
     "sourceMergeCommit": "f7ea4650ac60111b399f17772c235e4dd9c51218",
-    "liveDeliveryAcceptance": false
+    "liveDeliveryAcceptance": false,
+    "confirmationFollowUpPullRequest": "https://github.com/pi0n00r/Ava/pull/10",
+    "confirmationFollowUpCommit": "90059b3c0a9355ebc0097b08a46247cb5dee5783"
   }
 }
