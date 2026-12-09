@@ -11272,12 +11272,16 @@ class Engine:
     def _pipeline_tts_silence_bytes(
         encoding: str, sample_rate: int, duration_ms: int,
     ) -> bytes:
-        # Match the source audio encoding before the playback manager converts it.
+        # Use the playback manager's codec aliases before adding source-format silence.
+        canonical = StreamingPlaybackManager._canonicalize_encoding(encoding)
+        if canonical == "s16le":
+            canonical = "slin16"
         sample = {
-            "linear16": b"\x00\x00", "pcm16": b"\x00\x00", "s16le": b"\x00\x00",
-            "slin": b"\x00\x00", "slin16": b"\x00\x00",
-            "mulaw": b"\xff", "ulaw": b"\xff", "alaw": b"\xd5",
-        }.get(str(encoding).lower())
+            "slin": b"\x00\x00",
+            "slin16": b"\x00\x00",
+            "ulaw": b"\xff",
+            "alaw": b"\xd5",
+        }.get(canonical)
         if sample is None or sample_rate <= 0 or not 0 < duration_ms <= 2000:
             return b""
         return sample * round(sample_rate * duration_ms / 1000)

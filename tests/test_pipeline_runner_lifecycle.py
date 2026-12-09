@@ -2571,3 +2571,17 @@ async def test_memo_readback_has_real_350ms_pcm_lead_time_after_i_have():
         "“The sky is blue.” Is that right?",
     ]
     assert manager.drained == [b"head", b"\x00" * 11200, b"tail"]
+
+
+@pytest.mark.parametrize(
+    "encoding, expected",
+    [
+        ("mu-law", b"\xff" * 2800),
+        ("g711_ulaw", b"\xff" * 2800),
+        ("a-law", b"\xd5" * 2800),
+        ("s16le", b"\x00" * 11200),
+        ("unknown", b""),
+    ],
+)
+def test_memo_readback_lead_time_uses_playback_codec_aliases(encoding, expected):
+    assert Engine._pipeline_tts_silence_bytes(encoding, 8000 if encoding in {"mu-law", "g711_ulaw", "a-law"} else 16000, 350) == expected
