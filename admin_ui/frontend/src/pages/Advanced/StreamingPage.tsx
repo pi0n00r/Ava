@@ -24,7 +24,7 @@ const StreamingPage = () => {
     const [applyMethod, setApplyMethod] = useState<string>('restart');
     const greetingSettings = [
         { key: 'greeting_media_ready_delay_ms', label: 'Greeting Media-Ready Delay (ms)', max: 2000, fallback: 0,
-            help: '0 disables the guard entirely. Otherwise, wait for inbound media and send this much silence before the initial greeting. More silence adds greeting latency.' },
+            help: '0 disables the lead time. Otherwise, wait for inbound media and send this much silence before the initial greeting. The same interval separates a memo readback preface from the dictated words.' },
         { key: 'greeting_media_ready_timeout_ms', label: 'Greeting Media-Ready Timeout (ms)', max: 5000, fallback: 1000,
             help: 'Maximum readiness wait. 0 checks immediately and resumes existing playback/fallback if not ready. Ignored when delay is 0.' },
     ];

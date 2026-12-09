@@ -10610,12 +10610,18 @@ class Engine:
             and "I have: “" in direct_text
             and direct_text.endswith("Is that right?")
         )
+        readback_lead_ms = int(
+            getattr(
+                getattr(getattr(self, "config", None), "streaming", None),
+                "greeting_media_ready_delay_ms", 0,
+            ) or 0
+        )
         if self._pipeline_tts_uses_streaming(pipeline):
             try:
-                if readback_pause:
+                if readback_pause and readback_lead_ms > 0:
                     await self._stream_pipeline_tts_text(
                         call_id, session, pipeline, direct_text,
-                        pause_after_prefix="I have:", pause_ms=350,
+                        pause_after_prefix="I have:", pause_ms=readback_lead_ms,
                     )
                 else:
                     await self._stream_pipeline_tts_text(
@@ -11276,15 +11282,11 @@ class Engine:
         canonical = StreamingPlaybackManager._canonicalize_encoding(encoding)
         if canonical == "s16le":
             canonical = "slin16"
-        sample = {
-            "slin": b"\x00\x00",
-            "slin16": b"\x00\x00",
-            "ulaw": b"\xff",
-            "alaw": b"\xd5",
-        }.get(canonical)
-        if sample is None or sample_rate <= 0 or not 0 < duration_ms <= 2000:
+        if canonical not in {"slin", "slin16", "ulaw", "alaw"}:
             return b""
-        return sample * round(sample_rate * duration_ms / 1000)
+        if sample_rate <= 0 or not 0 < duration_ms <= 2000:
+            return b""
+        return Engine._encoded_silence(canonical, sample_rate, duration_ms)
 
     async def _stream_pipeline_tts_text(
         self,
