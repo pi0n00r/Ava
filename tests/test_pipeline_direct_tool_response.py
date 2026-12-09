@@ -102,6 +102,75 @@ async def test_default_tool_result_does_not_enter_direct_path():
 
 
 @pytest.mark.asyncio
+async def test_unsent_deposit_failure_rearms_caller_and_never_claims_saved():
+    engine = object.__new__(Engine)
+    engine._pipeline_message_deposit_guard_state = PipelineMessageDepositGuard()
+    engine._maybe_speak_direct_pipeline_tool_result = AsyncMock(return_value=True)
+    call_id = "call-unsent"
+    session = SimpleNamespace()
+    pipeline = SimpleNamespace()
+    history = []
+
+    await engine._speak_pipeline_message_deposit_failure(
+        call_id, session, pipeline, history,
+        caller_controls=True, may_have_dispatched=False,
+    )
+
+    result = engine._maybe_speak_direct_pipeline_tool_result.await_args.args[-1]
+    assert result["_direct_response_text"] == (
+        "I haven't saved that memo. Who would you like me to leave it for?"
+    )
+    assert engine._pipeline_message_deposit_guard().snapshot(call_id)["phase"] == "awaiting_target"
+    with pytest.raises(ValueError, match="not_confirmed"):
+        engine._bind_pipeline_tool_parameters(call_id, "pbx_message_deposit", {})
+
+
+@pytest.mark.asyncio
+async def test_uncertain_deposit_failure_never_claims_unsent_or_rearms():
+    engine = object.__new__(Engine)
+    engine._pipeline_message_deposit_guard_state = PipelineMessageDepositGuard()
+    engine._maybe_speak_direct_pipeline_tool_result = AsyncMock(return_value=True)
+    call_id = "call-uncertain"
+    guard = engine._pipeline_message_deposit_guard()
+    guard.decide(call_id, "Leave a message for Priya.", enabled=True)
+    guard.decide(call_id, "Please call tomorrow.", enabled=True)
+    guard.decide(call_id, "Yes.", enabled=True)
+    guard.consume_confirmed_tool_parameters(call_id, {})
+
+    await engine._speak_pipeline_message_deposit_failure(
+        call_id, SimpleNamespace(), SimpleNamespace(), [],
+        caller_controls=True, may_have_dispatched=True,
+    )
+
+    result = engine._maybe_speak_direct_pipeline_tool_result.await_args.args[-1]
+    assert result["_direct_response_text"] == "I can't confirm whether that memo was saved."
+    assert guard.snapshot(call_id)["phase"] == "executing"
+
+
+@pytest.mark.asyncio
+async def test_duplicate_deposit_failure_cannot_claim_prior_memo_unsent():
+    engine = object.__new__(Engine)
+    engine._pipeline_message_deposit_guard_state = PipelineMessageDepositGuard()
+    engine._maybe_speak_direct_pipeline_tool_result = AsyncMock(return_value=True)
+    call_id = "call-prior-memo"
+    guard = engine._pipeline_message_deposit_guard()
+    guard.decide(call_id, "Leave a message for Priya.", enabled=True)
+    guard.decide(call_id, "Please call tomorrow.", enabled=True)
+    guard.decide(call_id, "Yes.", enabled=True)
+    guard.consume_confirmed_tool_parameters(call_id, {})
+    guard.note_tool_result(call_id, success=True)
+
+    await engine._speak_pipeline_message_deposit_failure(
+        call_id, SimpleNamespace(), SimpleNamespace(), [],
+        caller_controls=False, may_have_dispatched=False,
+    )
+
+    result = engine._maybe_speak_direct_pipeline_tool_result.await_args.args[-1]
+    assert result["_direct_response_text"] == "I can't confirm whether that memo was saved."
+    assert guard.snapshot(call_id)["phase"] == "acknowledged"
+
+
+@pytest.mark.asyncio
 async def test_successful_message_deposit_enters_terminal_acknowledgement_state():
     engine = object.__new__(Engine)
     engine.session_store = SimpleNamespace(upsert_call=AsyncMock())

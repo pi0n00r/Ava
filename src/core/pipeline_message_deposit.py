@@ -31,7 +31,8 @@ _MESSAGE_REQUEST_RE = re.compile(
 )
 _MESSAGE_REQUEST_WITHOUT_TARGET_RE = re.compile(
     r"^(?:i(?:'d| would)?\s+like\s+to\s+|i\s+want\s+to\s+|"
-    r"can\s+i\s+|could\s+i\s+|may\s+i\s+|please\s+)?"
+    r"can\s+i\s+|could\s+i\s+|may\s+i\s+|"
+    r"(?:can|could|would)\s+you\s+(?:please\s+)?|please\s+)?"
     r"(?:leave|give|take(?:\s+down)?)\s+(?:(?:a|the)\s+)?(?:message|memo|note)"
     r"(?:\s+please)?[.!?]*$",
     re.IGNORECASE,
@@ -123,6 +124,7 @@ _PRE_MESSAGE_ACKNOWLEDGEMENT = {
     "thanks",
     "thank you",
 }
+_TARGET_CHECK_INS = {"im here", "yes im here", "yes i am here", "still here"}
 _MESSAGE_META_REQUESTS = {
     "change the message", "change message", "can i change the message",
     "can we change the message", "i want to change the message",
@@ -485,7 +487,8 @@ class PipelineMessageDepositGuard:
             if key in _CANCEL:
                 self._states.pop(call_id, None)
                 return DepositDecision(kind="speak", text="Of course.")
-            if _is_message_request_without_target(text) or key in _PRE_MESSAGE_ACKNOWLEDGEMENT:
+            if (_is_message_request_without_target(text) or key in _PRE_MESSAGE_ACKNOWLEDGEMENT
+                    or key in _TARGET_CHECK_INS or key in _AFFIRMATIVE):
                 return DepositDecision(
                     kind="speak",
                     text="Who would you like me to leave the message for?",
@@ -560,6 +563,25 @@ class PipelineMessageDepositGuard:
             if key in _CANCEL:
                 self._states.pop(call_id, None)
                 return DepositDecision(kind="speak", text="Of course.")
+            # A caller can reject a misheard readback and start a fresh memo.
+            # Keep that request in the caller-owned state machine so the next
+            # Yes cannot become a model-authored deposit grant.
+            restart_text = re.sub(r"^no[,;:]?\s+", "", text, flags=re.IGNORECASE)
+            if (restart_text != text and not state.dispatch_attempted
+                    and not state.rearm_required and state.dispatched_envelope is None):
+                restart_target = _message_request_target(restart_text)
+                if restart_target or _is_message_request_without_target(restart_text):
+                    target = restart_target or configured_target
+                    self._prior_utterances.pop(call_id, None)
+                    self._states[call_id] = _DepositState(
+                        phase="awaiting_message" if target else "awaiting_target",
+                        target=target,
+                    )
+                    return DepositDecision(
+                        kind="speak",
+                        text=(f"What would you like me to tell {target}?" if target
+                              else "Who would you like me to leave the message for?"),
+                    )
             if key in _NEGATIVE:
                 state.message = ""
                 state.phase = "awaiting_message"
@@ -850,6 +872,29 @@ class PipelineMessageDepositGuard:
             return False
         state.confirmed_until = 0.0
         return True
+
+    def may_have_dispatched(self, call_id: str) -> bool:
+        """Conservatively identify a consumed or unresolved memo attempt."""
+        state = self._states.get(call_id)
+        return bool(state and (
+            state.dispatch_attempted
+            or state.phase in {"executing", "reconciling", "acknowledged"}
+            or state.dispatched_envelope is not None
+            or state.previous_dispatch is not None
+        ))
+
+    def recover_pre_dispatch_failure(self, call_id: str) -> DepositDecision:
+        """Restart one failed, unsent memo without granting a write."""
+        if self.may_have_dispatched(call_id):
+            return DepositDecision(
+                kind="speak", text="I can't confirm whether that memo was saved.",
+            )
+        self._prior_utterances.pop(call_id, None)
+        self._states[call_id] = _DepositState(phase="awaiting_target", target="")
+        return DepositDecision(
+            kind="speak",
+            text="I haven't saved that memo. Who would you like me to leave it for?",
+        )
 
     def cleanup(self, call_id: str) -> None:
         """Discard all caller text when the call ends."""

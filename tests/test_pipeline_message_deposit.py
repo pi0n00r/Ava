@@ -576,6 +576,62 @@ def test_memo_mentions_do_not_start_deposit(utterance):
     assert guard.snapshot("mention") is None
 
 
+def test_rejected_memo_readback_can_restart_without_a_model_owned_draft():
+    guard = PipelineMessageDepositGuard()
+    call_id = "memo-restart"
+    assert guard.decide(call_id, "Take down a memo.", enabled=True, caller_controls=True).kind == "speak"
+    checkin = guard.decide(call_id, "Yes, I'm here.", enabled=True, caller_controls=True)
+    assert checkin.text == "Who would you like me to leave the message for?"
+    assert guard.snapshot(call_id)["phase"] == "awaiting_target"
+
+    guard.decide(call_id, "Bobby.", enabled=True, caller_controls=True)
+    guard.decide(call_id, "Click a memo please.", enabled=True, caller_controls=True)
+    restart = guard.decide(
+        call_id, "No, could you please take a memo?", enabled=True, caller_controls=True,
+    )
+    assert restart.text == "Who would you like me to leave the message for?"
+    assert guard.snapshot(call_id) == {
+        "phase": "awaiting_target", "has_target": False, "has_message": False,
+    }
+    with pytest.raises(ValueError, match="not_confirmed"):
+        guard.consume_confirmed_tool_parameters(call_id, {})
+    guard.decide(call_id, "Bobby.", enabled=True, caller_controls=True)
+    readback = guard.decide(call_id, "The sky is blue.", enabled=True, caller_controls=True)
+    assert readback.text == "I have: “The sky is blue.” Is that right?"
+    guard.decide(call_id, "Yes.", enabled=True, caller_controls=True)
+    assert guard.consume_confirmed_tool_parameters(call_id, {}) == {
+        "target": "Bobby", "message": "The sky is blue.",
+    }
+
+
+def test_unsent_tool_failure_reports_truth_and_requires_new_message():
+    guard = PipelineMessageDepositGuard()
+    call_id = "memo-failed-before-dispatch"
+    guard.decide(call_id, "Take down a memo.", enabled=True, caller_controls=True)
+    reply = guard.recover_pre_dispatch_failure(call_id)
+    assert "haven't saved" in reply.text
+    assert guard.snapshot(call_id)["phase"] == "awaiting_target"
+    still_no_target = guard.decide(call_id, "Yes.", enabled=True, caller_controls=True)
+    assert still_no_target.text == "Who would you like me to leave the message for?"
+    with pytest.raises(ValueError, match="not_confirmed"):
+        guard.consume_confirmed_tool_parameters(call_id, {})
+
+
+def test_late_failed_tool_cannot_erase_verified_prior_deposit():
+    guard = PipelineMessageDepositGuard()
+    call_id = "memo-prior-success"
+    guard.decide(call_id, "Leave a message for Priya.", enabled=True)
+    guard.decide(call_id, "Please call tomorrow.", enabled=True)
+    guard.decide(call_id, "Yes.", enabled=True)
+    guard.consume_confirmed_tool_parameters(call_id, {})
+    guard.note_tool_result(call_id, success=True)
+    assert guard.snapshot(call_id)["phase"] == "acknowledged"
+
+    reply = guard.recover_pre_dispatch_failure(call_id)
+    assert reply.text == "I can't confirm whether that memo was saved."
+    assert guard.snapshot(call_id)["phase"] == "acknowledged"
+
+
 def test_memo_request_does_not_override_disabled_tool():
     guard = PipelineMessageDepositGuard()
     assert guard.decide("disabled", "Take down the memo.", enabled=False).kind == "pass"

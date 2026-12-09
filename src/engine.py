@@ -10529,6 +10529,29 @@ class Engine:
             )
         return parameters
 
+    async def _speak_pipeline_message_deposit_failure(
+        self,
+        call_id: str,
+        session: Any,
+        pipeline: Any,
+        conversation_history: List[Dict[str, Any]],
+        *,
+        caller_controls: bool,
+        may_have_dispatched: bool,
+    ) -> None:
+        """Give a truthful, terminal caller response without model continuation."""
+        guard = self._pipeline_message_deposit_guard()
+        if may_have_dispatched or guard.may_have_dispatched(call_id):
+            reply = "I can't confirm whether that memo was saved."
+        elif caller_controls:
+            reply = guard.recover_pre_dispatch_failure(call_id).text
+        else:
+            reply = "I haven't saved that memo."
+        await self._maybe_speak_direct_pipeline_tool_result(
+            call_id, session, pipeline, conversation_history,
+            {"status": "error", "_direct_response_text": reply},
+        )
+
     async def _maybe_speak_direct_pipeline_tool_result(
         self,
         call_id: str,
@@ -23001,11 +23024,22 @@ class Engine:
                                                         next_tool = tool_registry.get(next_name)
                                                         if next_tool:
                                                             if next_canonical_name == "pbx_message_deposit":
-                                                                if await self._maybe_prepare_pipeline_message_deposit(
-                                                                    call_id, session, pipeline, conversation_history, next_args,
-                                                                    enabled=message_caller_controls,
-                                                                    tool_call_id=next_function_call_id,
-                                                                ):
+                                                                try:
+                                                                    prepared = await self._maybe_prepare_pipeline_message_deposit(
+                                                                        call_id, session, pipeline, conversation_history, next_args,
+                                                                        enabled=message_caller_controls,
+                                                                        tool_call_id=next_function_call_id,
+                                                                    )
+                                                                except ValueError as prepare_error:
+                                                                    if not str(prepare_error).startswith("message_deposit_"):
+                                                                        raise
+                                                                    await self._speak_pipeline_message_deposit_failure(
+                                                                        call_id, session, pipeline, conversation_history,
+                                                                        caller_controls=message_caller_controls,
+                                                                        may_have_dispatched=False,
+                                                                    )
+                                                                    return
+                                                                if prepared:
                                                                     return
                                                                 tool_ctx.native_deposit_guard = self._pipeline_message_deposit_guard()
                                                                 tool_ctx.native_deposit_rearm = None
@@ -23019,9 +23053,19 @@ class Engine:
                                                                         tool_ctx.native_deposit_reconcile.generation
                                                                     )
                                                                 else:
-                                                                    next_args = self._bind_pipeline_tool_parameters(
-                                                                        call_id, next_canonical_name, next_args,
-                                                                    )
+                                                                    try:
+                                                                        next_args = self._bind_pipeline_tool_parameters(
+                                                                            call_id, next_canonical_name, next_args,
+                                                                        )
+                                                                    except ValueError as bind_error:
+                                                                        if not str(bind_error).startswith("message_deposit_"):
+                                                                            raise
+                                                                        await self._speak_pipeline_message_deposit_failure(
+                                                                            call_id, session, pipeline, conversation_history,
+                                                                            caller_controls=message_caller_controls,
+                                                                            may_have_dispatched=False,
+                                                                        )
+                                                                        return
                                                                     tool_ctx.native_deposit_attempt = (
                                                                         tool_ctx.native_deposit_guard.execution_generation(call_id)
                                                                     )
@@ -23135,6 +23179,13 @@ class Engine:
                                                                     error=str(next_error),
                                                                     exc_info=True,
                                                                 )
+                                                                if next_canonical_name == "pbx_message_deposit":
+                                                                    await self._speak_pipeline_message_deposit_failure(
+                                                                        call_id, session, pipeline, conversation_history,
+                                                                        caller_controls=message_caller_controls,
+                                                                        may_have_dispatched=True,
+                                                                    )
+                                                                    return
                                                                 raise
                                                             try:
                                                                 await record_in_call_tool_result(
@@ -23331,6 +23382,13 @@ class Engine:
                                         )
                                 if recovered and name == "blind_transfer":
                                     await speak_recovery_text(self.TRANSFER_RECOVERY_FAILED)
+                                    return
+                                if failed_canonical_tool == "pbx_message_deposit":
+                                    await self._speak_pipeline_message_deposit_failure(
+                                        call_id, session, pipeline, conversation_history,
+                                        caller_controls=message_caller_controls,
+                                        may_have_dispatched=tool_task is not None,
+                                    )
                                     return
                             finally:
                                 await self._no_input_set_suspended(call_id, False)
