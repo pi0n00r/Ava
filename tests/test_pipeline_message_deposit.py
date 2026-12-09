@@ -24,7 +24,7 @@ def test_exact_failed_call_timeline_gets_readback_and_one_success_acknowledgemen
         enabled=True,
     )
     assert readback.kind == "speak"
-    assert readback.text == "I have: “The sky is blue.” Is that right?"
+    assert readback.text == "For Gary. I have: “The sky is blue.” Is that right? Say yes to deposit it, or tell me what to change."
 
     confirmed = guard.decide("1786902401.184", "Yes.", enabled=True)
     assert confirmed.kind == "pass"
@@ -109,7 +109,7 @@ def test_message_is_bounded_and_caller_quotes_cannot_break_the_readback():
         "He said “hello”\nthen left.",
         enabled=True,
     )
-    assert readback.text == 'I have: “He said "hello" then left.” Is that right?'
+    assert readback.text == 'For Alex. I have: “He said "hello" then left.” Is that right? Say yes to deposit it, or tell me what to change.'
 
 
 def test_failure_returns_to_confirmation_and_cleanup_discards_payload():
@@ -239,7 +239,7 @@ def test_explicit_dictation_preserves_a_short_polite_message():
         "Tell Gary: Okay thanks",
         enabled=True,
     )
-    assert readback.text == "I have: “Okay thanks” Is that right?"
+    assert readback.text == "For Gary. I have: “Okay thanks” Is that right? Say yes to deposit it, or tell me what to change."
     guard.decide("call-polite-content", "Yes.", enabled=True)
     assert guard.consume_confirmed_tool_parameters("call-polite-content", {}) == {
         "target": "Gary",
@@ -325,7 +325,7 @@ def test_full_named_request_while_awaiting_target_or_content_rebinds_recipient()
         "has_message": False,
     }
     readback = guard.decide("call-rebind", "Call tomorrow.", enabled=True)
-    assert readback.text == "I have: “Call tomorrow.” Is that right?"
+    assert readback.text == "For Priya. I have: “Call tomorrow.” Is that right? Say yes to deposit it, or tell me what to change."
 
 
 def test_explicit_correction_replaces_content_and_requires_fresh_confirmation():
@@ -338,7 +338,7 @@ def test_explicit_correction_replaces_content_and_requires_fresh_confirmation():
         "No, change it to the sky is blue.",
         enabled=True,
     )
-    assert correction.text == "I have: “the sky is blue.” Is that right?"
+    assert correction.text == "For Gary. I have: “the sky is blue.” Is that right? Say yes to deposit it, or tell me what to change."
     assert guard.snapshot("call-correction")["phase"] == "awaiting_confirmation"
     with __import__("pytest").raises(ValueError, match="not_confirmed"):
         guard.consume_confirmed_tool_parameters("call-correction", {})
@@ -369,7 +369,7 @@ def test_explicit_that_message_reference_uses_only_fresh_same_call_prior_words()
     readback = guard.decide(
         "call-reference", "Leave that message for Gary.", enabled=True,
     )
-    assert readback.text == "I have: “The blue notebook is on the desk.” Is that right?"
+    assert readback.text == "For Gary. I have: “The blue notebook is on the desk.” Is that right? Say yes to deposit it, or tell me what to change."
     with __import__("pytest").raises(ValueError, match="not_confirmed"):
         guard.consume_confirmed_tool_parameters("call-reference", {})
 
@@ -408,7 +408,7 @@ def test_generic_request_never_reuses_prior_words_and_explicit_dictation_still_w
     readback = guard.decide(
         "call-generic", "Tell Gary: Okay thanks", enabled=True,
     )
-    assert readback.text == "I have: “Okay thanks” Is that right?"
+    assert readback.text == "For Gary. I have: “Okay thanks” Is that right? Say yes to deposit it, or tell me what to change."
 
 
 def test_prior_reference_is_call_scoped_expires_and_cleanup_revokes_it():
@@ -442,7 +442,7 @@ def test_referenced_message_correction_and_cancel_preserve_existing_guards():
     corrected = guard.decide(
         "call-edit", "No, change it to the green notebook is on the desk.", enabled=True,
     )
-    assert corrected.text == "I have: “the green notebook is on the desk.” Is that right?"
+    assert corrected.text == "For Gary. I have: “the green notebook is on the desk.” Is that right? Say yes to deposit it, or tell me what to change."
     with __import__("pytest").raises(ValueError, match="not_confirmed"):
         guard.consume_confirmed_tool_parameters("call-edit", {})
     cancelled = guard.decide("call-edit", "Never mind.", enabled=True)
@@ -497,7 +497,7 @@ def test_referenced_request_while_awaiting_message_changes_only_recipient():
     readback = guard.decide(
         "call-wait-message", "The meeting starts at four.", enabled=True,
     )
-    assert readback.text == "I have: “The meeting starts at four.” Is that right?"
+    assert readback.text == "For Priya. I have: “The meeting starts at four.” Is that right? Say yes to deposit it, or tell me what to change."
 
 
 def test_referenced_request_while_awaiting_target_sets_target_but_not_payload():
@@ -597,7 +597,7 @@ def test_rejected_memo_readback_can_restart_without_a_model_owned_draft():
         guard.consume_confirmed_tool_parameters(call_id, {})
     guard.decide(call_id, "Bobby.", enabled=True, caller_controls=True)
     readback = guard.decide(call_id, "The sky is blue.", enabled=True, caller_controls=True)
-    assert readback.text == "I have: “The sky is blue.” Is that right?"
+    assert readback.text == "For Bobby. I have: “The sky is blue.” Is that right? Say yes to deposit it, or tell me what to change."
     guard.decide(call_id, "Yes.", enabled=True, caller_controls=True)
     assert guard.consume_confirmed_tool_parameters(call_id, {}) == {
         "target": "Bobby", "message": "The sky is blue.",
@@ -636,3 +636,50 @@ def test_memo_request_does_not_override_disabled_tool():
     guard = PipelineMessageDepositGuard()
     assert guard.decide("disabled", "Take down the memo.", enabled=False).kind == "pass"
     assert guard.snapshot("disabled") is None
+
+
+def test_memo_readback_status_and_recipient_correction_need_explicit_yes():
+    guard = PipelineMessageDepositGuard()
+    call_id = "call-memo-confirmation"
+    ask = guard.decide(
+        call_id, "I'd like to leave a memo for Dr. Rivera.",
+        enabled=True, caller_controls=True,
+    )
+    assert ask.kind == "speak"
+    assert ask.text == "Of course. What would you like me to tell Dr. Rivera?"
+
+    readback = guard.decide(
+        call_id, "Please bring the folder tomorrow.",
+        enabled=True, caller_controls=True,
+    )
+    assert readback.kind == "speak"
+    assert "For Dr. Rivera." in readback.text
+    assert "Say yes to deposit it" in readback.text
+    assert guard.snapshot(call_id)["phase"] == "awaiting_confirmation"
+
+    unclear = guard.decide(call_id, "So you", enabled=True, caller_controls=True)
+    assert unclear.kind == "speak"
+    assert "haven't deposited" in unclear.text
+    assert guard.snapshot(call_id)["phase"] == "awaiting_confirmation"
+
+    repeated = guard.decide(
+        call_id, "Could you read it back?", enabled=True, caller_controls=True,
+    )
+    assert repeated.text == readback.text
+    courtesy = guard.decide(call_id, "Thank you.", enabled=True, caller_controls=True)
+    assert "haven't deposited" in courtesy.text
+    status = guard.decide(
+        call_id, "Is the memory deposited?", enabled=True, caller_controls=True,
+    )
+    assert status.text.startswith("Not yet.")
+    assert guard.snapshot(call_id)["phase"] == "awaiting_confirmation"
+
+    correction = guard.decide(call_id, "No, for Jordan.", enabled=True, caller_controls=True)
+    assert correction.kind == "speak"
+    assert correction.text.startswith("For Jordan. I have:")
+    assert guard.snapshot(call_id)["phase"] == "awaiting_confirmation"
+
+    assert guard.decide(call_id, "Yes.", enabled=True, caller_controls=True).kind == "pass"
+    assert guard.consume_confirmed_tool_parameters(call_id, {}) == {
+        "target": "Jordan", "message": "Please bring the folder tomorrow.",
+    }

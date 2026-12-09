@@ -25,8 +25,10 @@ _MAX_TARGET_CHARS = 120
 _MAX_MESSAGE_CHARS = 300
 
 _MESSAGE_REQUEST_RE = re.compile(
-    r"(?:^|\b)(?:i(?:'d| would) like to\s+|i want to\s+|can i\s+|could i\s+)?"
-    r"(?:leave|give|take)\s+(?:a\s+)?message\s+(?:for|to)\s+(?P<target>.+)$",
+    r"^(?:(?:actually|well)[,;]?\s+)?"
+    r"(?:(?:i(?:'d| would) like to|i want to|can i|could i|please)\s+)?"
+    r"(?:leave|give|take)\s+(?:a\s+)?"
+    r"(?:(?:message|memo)\s+(?:for|to)|note\s+for)\s+(?P<target>.+)$",
     re.IGNORECASE,
 )
 _MESSAGE_REQUEST_WITHOUT_TARGET_RE = re.compile(
@@ -131,6 +133,16 @@ _MESSAGE_META_REQUESTS = {
     "try again", "can i try again", "can we try again", "lets try again",
     "start again", "can we start again", "start over", "can we start over",
 }
+_READBACK_REQUESTS = {
+    "can you read it back", "could you read it back", "please read it back",
+    "read it back", "what did you hear", "what did you get",
+}
+_DEPOSIT_STATUS_REQUESTS = {
+    "did you deposit it", "did you save it", "is it deposited",
+    "is the memo deposited", "is the message deposited",
+    "is the memory deposited", "was the memo deposited",
+    "was the message deposited", "was it deposited",
+}
 
 
 def _collapse_text(value: str) -> str:
@@ -188,6 +200,17 @@ def _message_correction(value: str) -> Optional[str]:
     return message
 
 
+def _target_correction(value: str) -> Optional[str]:
+    match = re.fullmatch(
+        r"(?:(?:no|actually|sorry)[,;:]?\s+)?(?:for|to)\s+(?P<target>.+)",
+        _collapse_text(value), flags=re.IGNORECASE,
+    )
+    if not match:
+        return None
+    target = _collapse_text(match.group("target")).strip(" \t,;:!?.")
+    return target if target and len(target) <= _MAX_TARGET_CHARS else None
+
+
 def _explicit_message_content(value: str, target: str) -> Optional[str]:
     text = _collapse_text(value)
     match = _EXPLICIT_MESSAGE_CONTENT_RE.fullmatch(text)
@@ -210,7 +233,7 @@ def _quoted_readback(value: str, target: str = "") -> str:
     # so caller-supplied curly quotes cannot terminate the spoken outer quote.
     safe = value.replace("“", '"').replace("”", '"')
     recipient = f"For {target}. " if target else ""
-    return f"{recipient}I have: “{safe}” Is that right?"
+    return f"{recipient}I have: “{safe}” Is that right? Say yes to deposit it, or tell me what to change."
 
 
 DecisionKind = Literal["pass", "speak", "suppress"]
@@ -397,7 +420,7 @@ class PipelineMessageDepositGuard:
                 target=referenced_target,
                 message=prior_message,
             )
-            return DepositDecision(kind="speak", text=_quoted_readback(prior_message))
+            return DepositDecision(kind="speak", text=_quoted_readback(prior_message, referenced_target))
 
         configured_target = _collapse_text(default_target or "")
         if len(configured_target) > _MAX_TARGET_CHARS:
@@ -555,14 +578,19 @@ class PipelineMessageDepositGuard:
                 )
             state.message = message
             state.phase = "awaiting_confirmation"
-            return DepositDecision(kind="speak", text=_quoted_readback(
-                message, state.target if state.semantic_target else "",
-            ))
+            return DepositDecision(kind="speak", text=_quoted_readback(message, state.target))
 
         if state.phase == "awaiting_confirmation":
             if key in _CANCEL:
                 self._states.pop(call_id, None)
                 return DepositDecision(kind="speak", text="Of course.")
+            if key in _READBACK_REQUESTS:
+                return DepositDecision(kind="speak", text=_quoted_readback(state.message, state.target))
+            if key in _DEPOSIT_STATUS_REQUESTS:
+                return DepositDecision(
+                    kind="speak",
+                    text="Not yet. I need you to say yes after the readback before I deposit it.",
+                )
             # A caller can reject a misheard readback and start a fresh memo.
             # Keep that request in the caller-owned state machine so the next
             # Yes cannot become a model-authored deposit grant.
@@ -595,13 +623,16 @@ class PipelineMessageDepositGuard:
                     self._clock() + self._confirmed_execution_window_sec
                 )
                 return DepositDecision()
+            corrected_target = _target_correction(text)
+            if corrected_target:
+                state.target = corrected_target
+                state.confirmed_until = 0.0
+                return DepositDecision(kind="speak", text=_quoted_readback(state.message, state.target))
             correction = _message_correction(text)
             if correction:
                 state.message = correction
                 state.confirmed_until = 0.0
-                return DepositDecision(kind="speak", text=_quoted_readback(
-                    correction, state.target if state.semantic_target else "",
-                ))
+                return DepositDecision(kind="speak", text=_quoted_readback(correction, state.target))
             if referenced_target:
                 state.target = referenced_target
                 state.message = ""
@@ -609,6 +640,11 @@ class PipelineMessageDepositGuard:
                 state.phase = "awaiting_message"
                 return DepositDecision(
                     kind="speak", text=f"What would you like me to tell {referenced_target}?"
+                )
+            if caller_controls and (key in _PRE_MESSAGE_ACKNOWLEDGEMENT or (len(key.split()) <= 2 and len(key) <= 12)):
+                return DepositDecision(
+                    kind="speak",
+                    text="I haven't deposited it yet. Please say yes to deposit it, or tell me what to change.",
                 )
             if caller_controls:
                 # An unrelated caller turn is conversation, not another demand
