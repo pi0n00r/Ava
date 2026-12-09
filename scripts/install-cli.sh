@@ -1,6 +1,6 @@
 #!/bin/bash
 # Install script for Asterisk AI Voice Agent CLI tools
-# Usage: curl -sSL https://raw.githubusercontent.com/pi0n00r/Ava/v7.8.2/scripts/install-cli.sh | AGENT_VERSION=v7.8.2 bash
+# Usage: curl -sSL https://raw.githubusercontent.com/pi0n00r/Ava/v7.8.3/scripts/install-cli.sh | AGENT_VERSION=v7.8.3 bash
 
 set -e
 

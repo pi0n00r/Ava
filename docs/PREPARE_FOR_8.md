@@ -1,11 +1,11 @@
 # Prepare for AVA 8.0
 
-> Historical major-upgrade reference. This fork's v7.8.2 release does not add
+> Historical major-upgrade reference. This fork's v7.8.3 release does not add
 > or qualify 8.x readiness or migration; only the current-release pointer is aligned.
 
 Every supported 7.x upgrade reaches AVA 8.0 in three steps:
 
-1. Update to **7.8.2**.
+1. Update to **7.8.3**.
 2. Run **Prepare for 8.0**, fix the items it flags, and choose how you will back up.
 3. Update to AVA 8.0 when it is published and ready for this server.
 

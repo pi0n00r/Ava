@@ -1,6 +1,6 @@
 # Agent CLI Tools Guide
 
-Operator reference for the `agent` command for Asterisk AI Voice Agent v7.8.2.
+Operator reference for the `agent` command for Asterisk AI Voice Agent v7.8.3.
 
 Run commands from the repository root on the Docker Compose host. Global flags are `--verbose` and `--no-color`.
 
@@ -141,7 +141,7 @@ Generated snippets set `AI_AGENT`. `AI_PROVIDER` is emitted only when `--provide
 
 ## Prepare for 8.0
 
-This inherited major-upgrade facility is outside the v7.8.2 errata qualification. No AVA 8.x migration or readiness is claimed by this release. The historical command reference is:
+This inherited major-upgrade facility is outside the v7.8.3 errata qualification. No AVA 8.x migration or readiness is claimed by this release. The historical command reference is:
 
 ```bash
 agent prepare-8
@@ -169,7 +169,7 @@ recovery and the seven operator checks.
 
 ## Safe updates
 
-These commands assume the 7.8.2 CLI is already installed. For the first hop from
+These commands assume the 7.8.3 CLI is already installed. For the first hop from
 7.7.5 or older, use the [target-versioned recovery bootstrap](UPGRADE_7_7_6.md#source-775-cli-fallback)
 so the selected CLI supplies Admin’s preparation identity. Do not use the old CLI alone.
 
@@ -184,7 +184,7 @@ Apply an update:
 
 ```bash
 agent update
-agent update --ref v7.8.2   # Only after this tag/artifacts are published
+agent update --ref v7.8.3   # Only after this tag/artifacts are published
 agent update --checkout --ref main
 agent update --rebuild auto
 agent update --rebuild none

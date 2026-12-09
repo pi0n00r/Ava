@@ -1,7 +1,7 @@
 # Asterisk AI Voice Agent - Installation and Upgrade Guide (v7.8)
 
-This guide covers fresh installations and the supported upgrade path to the maintained fork's v7.8.2.
-Release-pinned commands require the maintained v7.8.2 tag and artifacts to be published.
+This guide covers fresh installations and the supported upgrade path to the maintained fork's v7.8.3.
+Release-pinned commands require the maintained v7.8.3 tag and artifacts to be published.
 Until then, stable operators should use the latest published release's guide.
 Maintainer-directed candidate testing uses an exact reviewed commit and matching
 immutable images after its acceptance gates pass. Never silently fall back from
@@ -62,16 +62,15 @@ For a historical upgrade to v7.7.3, use the
 For a historical upgrade to v7.7.4, use the
 [v7.7.4 installation guide](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/v7.7.4/docs/INSTALLATION.md#upgrade-to-v774-existing-checkout).
 
-## Upgrade to v7.8.2 (Existing Checkout)
+## Upgrade to v7.8.3 (Existing Checkout)
 
-The maintained v7.8.2 release carries the v7.8.0 outbound and remote-PBX corrections, the v7.8.1 caller teardown fence, and the G.722 AudioSocket profile repair.
+The maintained v7.8.3 release carries the v7.8.0 outbound and remote-PBX corrections, the v7.8.1 caller teardown fence, the v7.8.2 G.722 AudioSocket repair, and corrected memo failure responses.
 It retains the 7.x Compose layout, services, account format and data. No new
 8.x preparation or migration is included. Review the
-[release notes](releases/v7.8.2.md) and
-[validation status](baselines/golden/v7.8.2-validation-matrix.md).
+[release notes](releases/v7.8.3.md) and
+[validation status](baselines/golden/v7.8.3-validation-matrix.md).
 
-The maintained v7.8.2 tag and artifacts are not available until the maintainer publishes
-this candidate. The commands below require that publication. A maintainer-directed
+Verify the maintained v7.8.3 tag and artifacts before running the commands below. A maintainer-directed
 candidate evaluation uses an exact reviewed commit and matching images. If the old page cannot discover that branch, use the
 [target-versioned CLI fallback](UPGRADE_7_7_6.md#source-775-cli-fallback). Do not substitute `main`.
 
@@ -79,14 +78,14 @@ candidate evaluation uses an exact reviewed commit and matching images. If the o
    volumes and local changes. Review the existing [backup procedure](#0-record-local-changes-and-take-a-backup).
 2. Block new calls in the PBX and wait for current calls to finish. Keep new calls
    blocked throughout update and verification.
-3. In **System → Updates**, click **Check updates**, choose the verified maintained 7.8.2
+3. In **System → Updates**, click **Check updates**, choose the verified maintained 7.8.3
    target and review its preview. Keep the Admin UI and host CLI update options on.
-   Use **Advanced** to select the verified v7.8.2 target when an older Stable
+   Use **Advanced** to select the verified v7.8.3 target when an older Stable
    page offers a different release.
 4. Choose the local-change policy deliberately and start the update. For the host
    CLI route from 7.7.5 or older, follow the complete
    [target-versioned recovery bootstrap](UPGRADE_7_7_6.md#first-hop-776).
-   Select the verified maintained `v7.8.2` tag after publication. The fetched script installs the selected target CLI and
+   Select the verified maintained `v7.8.3` tag after publication. The fetched script installs the selected target CLI and
    updates with `--self-update=false`; the old installed CLI alone cannot supply
    Admin’s preparation identity. Follow the guide’s stopped/unreadable-job guards.
 
@@ -100,7 +99,7 @@ candidate evaluation uses an exact reviewed commit and matching images. If the o
    a test call before resuming normal admissions. The 8.x migration workflow is outside this release.
 
 For an ownership refusal, use [Update file ownership](UPGRADE_7_7_6.md#update-file-ownership).
-The standalone recovery help pins `AAVA_RECOVERY_REF=v7.8.2`; a missing tag is a
+The standalone recovery help pins `AAVA_RECOVERY_REF=v7.8.3`; a missing tag is a
 reason to stop and obtain the correct published instructions, not to substitute
 another release. Keep backups and the saved update job through verification.
 

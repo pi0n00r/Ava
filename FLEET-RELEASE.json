@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "project": "Ava",
-  "release": "7.8.2",
-  "sourceCommit": "f96014af06e33ee92c5bee3717c7eee9614096f9",
-  "sourceTree": "0b89e016d4620daf91f061574e0f99b710a216d5",
+  "release": "7.8.3",
+  "sourceCommit": "f7ea4650ac60111b399f17772c235e4dd9c51218",
+  "sourceTree": "46b1033ebe68e9614ed8bf3313b274ea7d4a4233",
   "reconstructionBoundaryCommit": "ac59ca088cacd76d71291bf9bec6827c104f913f",
   "upstreamBaseCommit": "64df6909c865da3c067d4bc639b40241852339b5",
   "provenanceBridgeCommit": "4546da569ff13e07976a0cb34c1953a1b71a89dc",
@@ -30,7 +30,7 @@
     "6cdcc07d00b75dd36e6ad5ac06f5605038256cce",
     "c0862007919a299bf758ea32f7547339bf7f82cc"
   ],
-  "status": "g722_audiosocket_fix_versioned_source_ci_passed_caller_acceptance_pending",
+  "status": "memo_failure_recovery_source_reviewed_live_delivery_pending",
   "withdrawnFleetFixes": [
     {
       "commit": "6ffb1218c532a62e385b23c419e6841ac9881fa1",
@@ -158,6 +158,11 @@
     "correctedIn": "7.8.2",
     "fixCommit": "a4d9dcd3cf2389c1b2ba0e631277152120a47842",
     "mergedCommit": "f96014af06e33ee92c5bee3717c7eee9614096f9",
-    "callerWidebandAcceptance": false
+    "callerWidebandAcceptance": true
+  },
+  "messageDepositRepair": {
+    "sourcePullRequest": "https://github.com/pi0n00r/Ava/pull/8",
+    "sourceMergeCommit": "f7ea4650ac60111b399f17772c235e4dd9c51218",
+    "liveDeliveryAcceptance": false
   }
 }
