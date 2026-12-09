@@ -217,6 +217,7 @@ jobs:
 
   retag-release:
     if: github.event_name == 'workflow_dispatch' && inputs.release_version != ''
+    needs: publish-cli-release-assets
     runs-on: ubuntu-24.04
     steps:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -299,17 +300,18 @@ jobs:
           SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
           set -euo pipefail
-          python scripts/build_docker_bundle.py --version "$RELEASE_VERSION" --source-ref "$SOURCE_SHA" --output dist
-          (cd dist && sha256sum --check "ava-docker-$RELEASE_VERSION.tar.gz.sha256")
+          python scripts/build_docker_bundle.py --version "${SOURCE_SHA:0:12}" --source-ref "$SOURCE_SHA" --output dist
+          (cd dist && sha256sum --check "ava-docker-${SOURCE_SHA:0:12}.tar.gz.sha256")
       - name: Attach CLI and Docker assets to the existing release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.release_version }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
           set -euo pipefail
-          gh release view "$RELEASE_VERSION" >/dev/null
+          test "$(gh release view "$RELEASE_VERSION" --json isPrerelease --jq .isPrerelease)" = false
           assets=(bin/agent-* bin/SHA256SUMS)
-          assets+=("dist/ava-docker-$RELEASE_VERSION.tar.gz" "dist/ava-docker-$RELEASE_VERSION.tar.gz.sha256")
+          assets+=("dist/ava-docker-${SOURCE_SHA:0:12}.tar.gz" "dist/ava-docker-${SOURCE_SHA:0:12}.tar.gz.sha256")
           gh release upload "$RELEASE_VERSION" "${assets[@]}" --clobber
 
   smoke-starter:
