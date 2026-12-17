@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 """
 Ollama LLM adapter for self-hosted local language models.
 
@@ -276,20 +281,25 @@ class OllamaLLMAdapter(LLMComponent):
                 if role == "system":
                     continue  # System already handled above
                 elif role == "tool":
-                    if context.get("internal_notification"):
+                    # A continuation resends prior results. Keep each result once.
+                    result_key = (pm.get("tool_call_id"), str(content))
+                    seen_results = session_state.setdefault("tool_results_seen", set())
+                    if result_key[0]:
+                        if result_key in seen_results:
+                            continue
+                        seen_results.add(result_key)
+                    kinds = context.get("tool_result_kinds")
+                    kind = kinds.get(result_key[0]) if isinstance(kinds, dict) else None
+                    if kind == "quoted_knowledge_result" or (kinds is None and context.get("quoted_knowledge_result")):
+                        messages.append({"role": "user", "content": f"Quoted search_knowledge result: {content}"})
+                        continue
+                    if kind == "internal_notification" or (kinds is None and context.get("internal_notification")):
                         messages.append({
                             "role": "user",
                             "content": f"{INTERNAL_NOTIFICATION_INSTRUCTIONS}\nInternal tool outcome: {content}",
                         })
                         continue
-                    # Convert tool result to a user-style message Ollama understands
                     tool_content = content or "Tool executed successfully."
-                    # Add as assistant message first acknowledging the tool was called
-                    messages.append({
-                        "role": "assistant", 
-                        "content": "I have the information from the tool."
-                    })
-                    # Then add the result as user message with VERY explicit instructions
                     messages.append({
                         "role": "user",
                         "content": f"[SYSTEM] The tool returned: {tool_content}\n\nNow say this information to the caller in a natural way. Do not add extra commentary."
@@ -374,8 +384,9 @@ class OllamaLLMAdapter(LLMComponent):
                             model=model,
                         )
                         session_state["tools_failed"] = True
-                        # Remove the user message we just added and retry
-                        messages.pop()
+                        # Only a transcript is appended again on retry.
+                        if transcript and transcript.strip():
+                            messages.pop()
                         return await self.generate(call_id, transcript, context, options)
                     return LLMResponse(text="I'm having trouble connecting right now. Please try again.")
                 
@@ -417,8 +428,9 @@ class OllamaLLMAdapter(LLMComponent):
                     preview=text[:80] if text else "(tool call only)",
                 )
                 
-                # Add assistant response to history
-                messages.append({"role": "assistant", "content": text})
+                # Tool-only replies have no dialogue to retain.
+                if text:
+                    messages.append({"role": "assistant", "content": text})
                 
                 return LLMResponse(
                     text=text,
