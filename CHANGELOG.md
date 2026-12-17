@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Handle OpenAI Realtime model rejection and RTP conversion without silently switching an explicit endpoint.
 - Update the existing Google Gemini, Deepgram, OpenAI, Microsoft, and Azure integrations and their supported dependency floors.
 - Replace Admin's legacy JWT dependency and update patched frontend and container build dependencies.
-- Keep CLI self-update checks and Admin updater image lookups on this maintained fork.
+- Keep CLI self-update checks and Admin updater image lookups on this maintained fork, and publish the matching updater image.
 
 No new provider or 8.x migration is included. The reviewed upstream range and remaining 7.x adaptations are recorded in [upstream fix tracking](docs/UPSTREAM_FIX_TRACKING.md).
 
