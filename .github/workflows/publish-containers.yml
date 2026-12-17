@@ -33,6 +33,9 @@ on:
       - Dockerfile
       - README.md
       - admin_ui/**
+      - cli/**
+      - updater/**
+      - FLEET-RELEASE.json
       - assets/audio/**
       - deploy/docker/**
       - local_ai_server/**
@@ -50,6 +53,9 @@ on:
       - CHANGELOG.md
       - Dockerfile
       - admin_ui/**
+      - cli/**
+      - updater/**
+      - FLEET-RELEASE.json
       - assets/audio/**
       - config/**
       - deploy/docker/**
@@ -92,6 +98,7 @@ jobs:
       - run: python -m pip install pytest pytest-asyncio pyyaml
       - run: PYTHONPATH=admin_ui/backend pytest -q tests/test_docker_distribution.py
       - run: python -m pip install -r admin_ui/backend/requirements.txt
+      - run: PYTHONPATH=admin_ui/backend pytest -q admin_ui/backend/tests/test_fork_release_routing.py
       - run: PYTHONPATH=admin_ui/backend pytest -q admin_ui/backend/tests/test_update_cancellation.py -k 'running_job_can_be_reconciled_when_update_lock_is_missing or reconciliation_proves_absence'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -141,11 +148,23 @@ jobs:
           - name: ava-starter-asterisk
             file: deploy/docker/asterisk/Dockerfile
             context: .
+          - name: asterisk-ai-voice-agent-updater
+            file: updater/Dockerfile
+            context: .
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.AVA_SOURCE_SHA }}
           persist-credentials: false
+      - name: Resolve source release version
+        id: release-meta
+        run: |
+          python3 - <<'PY_RELEASE' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+          release = json.loads(Path("FLEET-RELEASE.json").read_text())["release"]
+          print(f"version=v{release}")
+          PY_RELEASE
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: github.event_name != 'pull_request'
@@ -172,7 +191,9 @@ jobs:
           platforms: linux/amd64
           provenance: mode=max
           sbom: true
-          build-args: ${{ matrix.build_args }}
+          build-args: |
+            AAVA_CLI_VERSION=${{ steps.release-meta.outputs.version }}
+            AAVA_SOURCE_SHA=${{ env.AVA_SOURCE_SHA }}
 
   publish-local-ai-gpu:
     if: github.event_name == 'workflow_dispatch' && inputs.gpu_only
@@ -243,7 +264,7 @@ jobs:
             exit 1
           fi
 
-          for name in ava-ai-engine ava-admin-ui ava-local-ai ava-local-ai-gpu ava-starter-asterisk; do
+          for name in ava-ai-engine ava-admin-ui ava-local-ai ava-local-ai-gpu ava-starter-asterisk asterisk-ai-voice-agent-updater; do
             source="ghcr.io/${OWNER}/${name}:sha-${SOURCE_SHA}"
             versioned="ghcr.io/${OWNER}/${name}:${RELEASE_VERSION}"
             tags=(--tag "$versioned")

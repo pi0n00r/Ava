@@ -1,3 +1,8 @@
+// AI-NOTICE:Schema-Version=0.1
+// AI-NOTICE:License=AGPL-3.0-or-later
+// AI-NOTICE:Project=Ava
+// AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 package main
 
 import (
@@ -1128,6 +1133,8 @@ func activeAgentRoutesUseLocalAI(routes []activeAgentRoute, cfg map[string]any) 
 	return false, true
 }
 
+const avaReleaseRepo = "pi0n00r/Ava"
+
 func maybeSelfUpdateAndReexec() {
 	// Avoid infinite loops if we successfully replaced ourselves and re-exec'd.
 	if os.Getenv("AAVA_AGENT_SKIP_SELF_UPDATE") == "1" {
@@ -1146,7 +1153,7 @@ func maybeSelfUpdateAndReexec() {
 		return
 	}
 
-	latest, err := fetchLatestReleaseTag(context.Background(), "hkjarral/AVA-AI-Voice-Agent-for-Asterisk")
+	latest, err := fetchLatestReleaseTag(context.Background(), avaReleaseRepo)
 	if err != nil || latest == "" {
 		return
 	}
@@ -1213,7 +1220,7 @@ func selfUpdateFromGitHubRelease(tag string, binName string, installPath string)
 		return err
 	}
 
-	base := fmt.Sprintf("https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases/download/%s", tag)
+	base := fmt.Sprintf("https://github.com/%s/releases/download/%s", avaReleaseRepo, tag)
 	binURL := base + "/" + binName
 	sumsURL := base + "/SHA256SUMS"
 
@@ -1307,7 +1314,7 @@ func ensureWritableDir(dir string) error {
 }
 
 func printSelfUpdateHint() {
-	latest, err := fetchLatestReleaseTag(context.Background(), "hkjarral/AVA-AI-Voice-Agent-for-Asterisk")
+	latest, err := fetchLatestReleaseTag(context.Background(), avaReleaseRepo)
 	if err != nil || latest == "" {
 		return
 	}
@@ -1320,7 +1327,7 @@ func printSelfUpdateHint() {
 		return
 	}
 	fmt.Printf("Notice: a newer agent CLI is available (%s -> %s). Update with:\n", current, latest)
-	fmt.Printf("  curl -sSL https://raw.githubusercontent.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/main/scripts/install-cli.sh | bash\n")
+	fmt.Printf("  curl -sSL https://raw.githubusercontent.com/%s/main/scripts/install-cli.sh | bash\n", avaReleaseRepo)
 }
 
 func fetchLatestReleaseTag(ctx context.Context, repo string) (string, error) {

@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 from fastapi import APIRouter, Depends, HTTPException
 from services.private_inputs import PrivateInputRoute
 import asyncio
@@ -2424,7 +2429,7 @@ def _github_docs_url(path_or_url: Optional[str]) -> Optional[str]:
         return path_or_url
     base = os.getenv(
         "AAVA_DOCS_BASE_URL",
-        "https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/",
+        "https://github.com/pi0n00r/Ava/blob/main/",
     )
     return base.rstrip("/") + "/" + path_or_url.lstrip("/")
 
@@ -3844,7 +3849,7 @@ def _updater_remote_image_repo() -> str:
     explicit = (os.getenv("AAVA_UPDATER_IMAGE_REMOTE") or "").strip()
     if explicit:
         return explicit
-    owner = (os.getenv("AAVA_GHCR_OWNER") or "hkjarral").strip().lower()
+    owner = (os.getenv("AAVA_GHCR_OWNER") or "pi0n00r").strip().lower()
     return f"ghcr.io/{owner}/{_UPDATER_IMAGE_REPO}"
 
 
