@@ -14,12 +14,12 @@ import subprocess
 from pathlib import Path
 
 
-BASE_REVISION = "7599772e013c9592ccf186e197dad771c6d7685d"
-BASE_DIGEST = "sha256:3a810bf27eae1c645507332a88b5ee495b4b33e7944bede61317ab58322e1a8d"
+BASE_REVISION = "a63779f401e64fcfd4e4b1366992057345d0181f"
+BASE_DIGEST = "sha256:8797971d7aab6cd736617d9f11159611cffae5d01adee9951d1c57ef24c667a8"
 BASE_PATHS_SHA256 = "8657e66d2d61ea2ffd5462c7cec283cee8975e891ec22949c9f8d0658af64b3c"
 DEPENDENCY_INPUTS = {
     "local_ai_server/Dockerfile.gpu": "ad29ba5f18d3edd256946530a2e4da6a68d71d983c365a92aa581801942626d1",
-    "local_ai_server/requirements.txt": "f055d454d6241fc45b2ddb612934f335412a611e490097b39b53c422365b856c",
+    "local_ai_server/requirements.txt": "2838473a2dc763e39536c72955deda7c9b0e9d7d038a1442f8a00a6b31cfd2a4",
     "local_ai_server/requirements-base.txt": "b5ddf4361434cc1b32a39201123a6faa1d28ac44b903bb1aad8f44ba5f5aa4f6",
 }
 

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.8.7] - 2026-12-17
+
+### Fixed
+
+- Refresh the existing Local AI llama.cpp Python, Faster Whisper, and SoXR dependency pins with a matching rebuilt CUDA image base.
+- Keep the GPU image's established backend selection and verify its immutable dependency base before publishing an overlay.
+
 ## [7.8.6] - 2026-12-17
 
 ### Fixed

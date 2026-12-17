@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "project": "Ava",
-  "release": "7.8.6",
-  "sourceCommit": "af4cc9156515602f9b3d461d9a5d0452c6b5fdc9",
-  "sourceTree": "f1f261c3e9b50839a31353d5fa51f0ec0dab72d0",
+  "release": "7.8.7",
+  "sourceCommit": "f171f168c19c0d75f34b6a7ccbb52bdda189d5cb",
+  "sourceTree": "d48d015cf1e026600768a3e6a5f399e064550be2",
   "reconstructionBoundaryCommit": "ac59ca088cacd76d71291bf9bec6827c104f913f",
   "upstreamBaseCommit": "64df6909c865da3c067d4bc639b40241852339b5",
   "provenanceBridgeCommit": "4546da569ff13e07976a0cb34c1953a1b71a89dc",
@@ -75,8 +75,7 @@
     "unselected upstream v7.7.7 release and readiness changes",
     "new CAMB and Gnani providers",
     "new local-hybrid provider",
-    "unadapted 8.x call-ownership and upgrade changes",
-    "Local AI dependency refresh pending a rebuilt CUDA dependency base"
+    "unadapted 8.x call-ownership and upgrade changes"
   ],
   "baseMaintenanceRelease": "7.7.6.1",
   "baseMaintenanceCommit": "26c6b9c8d1382be3ed5382c89c9617a396ada11e",
@@ -243,6 +242,13 @@
       "appliedCommit": "4e9ac80d3f5b70c862587919b6a08b3538c1086d",
       "scope": [
         "Bind one 16 kHz streaming resampler to current call; full upstream state rewrite is pending."
+      ]
+    },
+    {
+      "upstreamCommit": "4cfb124a3827293a00412d1349e3c98a4fcd2251",
+      "appliedCommit": "1c99ab48c889c9a02be540a11ab07ff8c6f42747",
+      "scope": [
+        "Refresh existing Local AI inference and speech dependencies with a rebuilt CUDA base."
       ]
     }
   ],

@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 from __future__ import annotations
 
 import re
@@ -118,15 +123,21 @@ def test_published_gpu_image_includes_kokoro_and_verifies_cuda_package() -> None
     workflow = (
         REPO_ROOT / ".github" / "workflows" / "publish-containers.yml"
     ).read_text(encoding="utf-8")
-    gpu_builds = workflow.split("INCLUDE_VOSK=false")[1:]
-
-    assert len(gpu_builds) == 2
-    assert all(
-        "INCLUDE_KOKORO=true"
-        in build.split("INCLUDE_KROKO_EMBEDDED=false")[0]
-        for build in gpu_builds
-    )
+    assert "publish-local-ai-gpu-base:" in workflow
+    assert "file: local_ai_server/Dockerfile.gpu" in workflow
+    assert "file: local_ai_server/Dockerfile.gpu.overlay" in workflow
+    assert "gpu-base-sha-" in workflow
+    base_job = workflow.split("  publish-local-ai-gpu-base:", 1)[1].split(
+        "  publish-local-ai-gpu:", 1
+    )[0]
+    assert "INCLUDE_KOKORO=true" in base_job
+    assert "INCLUDE_FASTER_WHISPER=true" in base_job
+    assert "INCLUDE_LLAMA=false" in base_job
     assert "INCLUDE_KOKORO=false" not in workflow
+
+    overlay = (LOCAL_AI_ROOT / "Dockerfile.gpu.overlay").read_text(encoding="utf-8")
+    assert "from kokoro import KPipeline" in overlay
+    assert "assert torch.version.cuda" in overlay
 
     dockerfile = (LOCAL_AI_ROOT / "Dockerfile.gpu").read_text(encoding="utf-8")
     assert dockerfile.count("ARG INCLUDE_KOKORO=true") == 2
