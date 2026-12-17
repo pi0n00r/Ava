@@ -1,6 +1,11 @@
 #!/bin/bash
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 # Install script for Asterisk AI Voice Agent CLI tools
-# Usage: curl -sSL https://raw.githubusercontent.com/pi0n00r/Ava/v7.8.5/scripts/install-cli.sh | AGENT_VERSION=v7.8.5 bash
+# Usage: curl -sSL https://raw.githubusercontent.com/pi0n00r/Ava/v7.8.6/scripts/install-cli.sh | AGENT_VERSION=v7.8.6 bash
 
 set -e
 

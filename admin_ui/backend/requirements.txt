@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 fastapi==0.162.0
 # FastAPI 0.162 telemetry requires the pre-1.46 positional logger API.
 opentelemetry-api==1.45.3
@@ -14,7 +19,7 @@ urllib3>=2.8.0,<3
 requests==2.34.2
 psutil==7.2.2
 passlib[bcrypt]==1.7.4
-python-jose[cryptography]==3.5.0
+PyJWT[crypto]==2.15.1
 python-multipart==0.0.33
 structlog==25.5.0
 websockets==17.4
@@ -33,12 +38,12 @@ openpyxl==3.1.5
 #
 # Keep minimum-version ranges for operator-selected compatible releases. The
 # Admin API client floor is maintained independently from the engine manifest.
-google-auth>=2.0.0
+google-auth>=2.63.4
 google-api-python-client>=2.201.0
 
 # Microsoft Calendar device-code OAuth and cross-process token-cache locking
 msal>=1.39.0
-portalocker>=2.8.0
+portalocker>=4.4.2
 
 # Decode and normalize operator-uploaded Agent avatars.
 Pillow==13.0.0

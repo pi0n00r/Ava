@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 """HIGH-1a: pre-session-registration call failures must still leave a history row.
 
 Calls that end before a CallSession is registered (StasisStart exception, codec
@@ -288,3 +293,25 @@ async def test_cleanup_outbound_channel_does_not_persist_abandoned_record(monkey
     assert len(saved_records) == 1, "genuine pre-session inbound caller must still persist (HIGH-1a)"
     assert saved_records[0].call_id == inbound_channel_id
     assert saved_records[0].outcome in ("abandoned", "error")
+
+
+@pytest.mark.parametrize("kind,pipeline,expected", [
+    ("local", None, 3), ("local", "hybrid", 1), ("deepgram", None, 1),
+])
+def test_local_full_turn_count_independent_of_latency_samples(kind, pipeline, expected):
+    from src.core.models import CallSession
+
+    engine = Engine.__new__(Engine)
+    engine.provider_kinds = {"custom": kind}
+    session = CallSession(call_id="local-history", caller_channel_id="channel")
+    session.provider_name = "custom"
+    session.pipeline_name = pipeline
+    session.turn_latencies_ms = [123]
+    assert engine._history_turn_count(session) == 1
+    session.conversation_history = [
+        {"role": "user", "content": "hello"}, {"role": "assistant", "content": "hello"},
+        {"role": "user", "content": "question"}, {"role": "user", "content": " "},
+        {"role": "user", "content": "bye"}, {"role": "tool", "content": "result"},
+    ]
+    assert engine._history_turn_count(session) == expected
+    assert session.turn_latencies_ms == [123]

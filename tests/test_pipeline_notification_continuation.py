@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 """Synthetic pipeline notification continuation; no model/network calls."""
 
 import copy
@@ -125,3 +130,18 @@ async def test_ollama_notification_skips_readout_and_preserves_followup_tools(in
         assert "PRIVATE ACKNOWLEDGEMENT" in text and "Now say this information" in text
     assert result.text == "" and result.tool_calls[0]["name"] == "blind_transfer"
     assert payload["tools"][0]["function"]["name"] == "blind_transfer"
+
+
+@pytest.mark.parametrize(
+    "result, expected",
+    [
+        ({"status": "success"}, "Tool lookup executed successfully."),
+        ({"status": "failed"}, "Tool lookup did not complete (status: failed)."),
+        ({"success": True}, "Tool lookup executed successfully."),
+        ({}, "Tool lookup did not complete (status: unknown)."),
+    ],
+)
+def test_ordinary_tool_without_message_keeps_continuation(result, expected):
+    message, extra, options = prepare_pipeline_tool_result("lookup", result, {})
+    assert message == expected
+    assert extra == {} and options == {}

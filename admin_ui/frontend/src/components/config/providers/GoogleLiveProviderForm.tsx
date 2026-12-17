@@ -1,3 +1,9 @@
+/* AI-NOTICE:Schema-Version=0.1
+ * AI-NOTICE:License=AGPL-3.0-or-later
+ * AI-NOTICE:Project=Ava
+ * AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+ */
+
 import { providerVoices } from '../../../config/providerCatalog';
 import ConnectionRecoveryFields from './ConnectionRecoveryFields';
 import React, { useEffect, useState, useRef, useCallback } from 'react';
@@ -21,6 +27,12 @@ import {
 const GOOGLE_LIVE_VOICE_OPTIONS = providerVoices('google_live', 'live').map(voice => ({ value: voice.id, tone: voice.label.split(' — ')[1] ?? '' }));
 
 const GOOGLE_LIVE_SUPPORTED_VOICE_NAMES = GOOGLE_LIVE_VOICE_OPTIONS.map((v) => v.value);
+
+const FAST_LIVE_MODELS = new Set(['gemini-4-live', 'gemini-live-1']);
+
+function requiresAudioOnly(model: string) {
+    return FAST_LIVE_MODELS.has(model) || ['gemini-3.8-live', 'gemini-3.8-live-extended-thinking'].includes(model);
+}
 
 interface VertexRegion {
     value: string;
@@ -102,14 +114,15 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
         }
     }, [expertEnabled]);
 
-    // Match the saved form value to the AUDIO-only setup sent for Gemini 3.8.
+    // Match the saved form value to the AUDIO-only setup sent for duplex Live models.
     // This also corrects older configurations opened directly on that model.
     useEffect(() => {
-        if (normalizeGoogleLiveModelForUi(config.llm_model).startsWith('gemini-3.8-live')
-            && config.response_modalities !== 'audio') {
-            onChange({ ...config, response_modalities: 'audio' });
+        const model = normalizeGoogleLiveModelForUi(config.llm_model);
+        const clearThinking = FAST_LIVE_MODELS.has(model) && Boolean(config.thinking_level);
+        if (requiresAudioOnly(model) && (config.response_modalities !== 'audio' || clearThinking)) {
+            onChange({ ...config, response_modalities: 'audio', ...(clearThinking ? { thinking_level: null } : {}) });
         }
-    }, [config.llm_model, config.response_modalities]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [config.llm_model, config.response_modalities, config.thinking_level]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // Auto-switch model when API mode changes so Vertex ↔ Developer models stay in sync.
     // This useEffect is the authoritative guard — it fires whenever use_vertex_ai flips
@@ -153,7 +166,7 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
             ...config,
             llm_model: model,
             ...(model !== 'gemini-3.8-live-extended-thinking' ? { thinking_level: null } : {}),
-            ...(model.startsWith('gemini-3.8-live') ? { response_modalities: 'audio' } : {}),
+            ...(requiresAudioOnly(model) ? { response_modalities: 'audio' } : {}),
             ...(config.use_vertex_ai
                 ? { vertex_location: preferredGoogleLiveVertexRegion(model, config.vertex_location) }
                 : {}),
@@ -604,10 +617,12 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                             <HelpTooltip
                                 content={
                                     <>
-                                        <strong>Gemini Live model</strong> — pricing ~1.5¢/min, sub-second response latency, 24+ language coverage.
+                                        <strong>Gemini Live model</strong> — choose a model supported by your Google API and review current pricing before rollout.
                                         <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li><code>gemini-live-2.5-flash-native-audio</code> — Vertex AI GA, recommended for production</li>
+                                            <li><code>gemini-live-2.5-flash-native-audio</code> — legacy Vertex model; review its retirement date</li>
                                             <li><code>gemini-3.8-live</code> — GA on both APIs; test calls before production use</li>
+                                            <li><code>gemini-4-live</code> — Developer API only, fast mode</li>
+                                            <li><code>gemini-live-1</code> — Developer API only, opt-in fast mode</li>
                                             <li>Switching Use Vertex AI keeps shared models and auto-swaps incompatible models</li>
                                         </ul>
                                     </>
@@ -652,6 +667,18 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                 : 'Showing Developer API models. Vertex AI models are disabled.'}
                             <a href="https://ai.google.dev/gemini-api/docs/live-guide" target="_blank" rel="noopener noreferrer" className="ml-1 text-blue-500 hover:underline">API Docs ↗</a>
                         </p>
+                        {FAST_LIVE_MODELS.has(selectedModel) && config.use_vertex_ai && (
+                            <p role="alert" className="text-sm text-destructive">
+                                {selectedModel === 'gemini-live-1' ? 'Gemini Live 1' : 'Gemini 4 Live'} requires the Developer API. Turn off Vertex AI or select a Vertex model.
+                            </p>
+                        )}
+                        {FAST_LIVE_MODELS.has(selectedModel) && !config.use_vertex_ai && (
+                            <p className="text-xs text-muted-foreground">
+                                Fast mode uses the Developer API. Test the greeting after switching models.
+                                A saved custom voice name may now select a different voice.
+                                Background thinking is unavailable in this AVA mode.
+                            </p>
+                        )}
                         {selectedModel === 'gemini-3.8-live-extended-thinking' && (
                             <div className="space-y-2">
                                 <p className="text-xs text-amber-600" role="alert">Extended Thinking is opt-in. Use a tool-free agent or approved non-blocking read-only tools. Agents with blocking telephony or write tools are rejected before session setup. Test a real call before rollout.</p>
@@ -1080,7 +1107,7 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                                 <li><strong>Audio Only</strong> (default for voice) — TTS is generated server-side</li>
                                                 <li><strong>Text Only</strong> — no TTS; useful for chat-style integrations or external TTS pipelines</li>
                                                 <li><strong>Audio &amp; Text</strong> — both streams; enables real-time transcript display alongside playback</li>
-                                                <li><strong>Gemini 3.8 Live</strong> supports Audio Only; enable output transcription below for text.</li>
+                                                <li><strong>Gemini 3.8 Live, Gemini 4 Live and Gemini Live 1</strong> require Audio Only. Enable output transcription below for text.</li>
                                             </ul>
                                         </>
                                     }
@@ -1091,17 +1118,17 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                             <select
                                 id="google_live_response_modalities"
                                 className="w-full p-2 rounded border border-input bg-background"
-                                value={selectedModel.startsWith('gemini-3.8-live') ? 'audio' : (config.response_modalities || 'audio')}
+                                value={requiresAudioOnly(selectedModel) ? 'audio' : (config.response_modalities || 'audio')}
                                 onChange={(e) => handleChange('response_modalities', e.target.value)}
-                                disabled={selectedModel.startsWith('gemini-3.8-live')}
+                                disabled={requiresAudioOnly(selectedModel)}
                             >
                                 <option value="audio">Audio Only</option>
                                 <option value="text">Text Only</option>
                                 <option value="audio_text">Audio & Text</option>
                             </select>
-                            {selectedModel.startsWith('gemini-3.8-live') && (
+                            {requiresAudioOnly(selectedModel) && (
                                 <p className="text-xs text-muted-foreground">
-                                    Gemini 3.8 Live requires Audio Only. Enable output transcription below for text.
+                                    This model requires Audio Only. Enable output transcription below for text.
                                 </p>
                             )}
                         </div>

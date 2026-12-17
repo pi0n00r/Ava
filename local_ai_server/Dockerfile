@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 # --- Stage 1: Builder (Dependencies) ---
 # Note: Using trixie (Debian 13) for glibc compatibility with Kroko binary
 FROM python:3.11-slim-trixie AS builder
@@ -32,7 +37,7 @@ RUN apt-get -o Acquire::Retries=5 update && \
     for AAVA_GLIBC_PACKAGE in libc6 libc-bin; do \
         AAVA_GLIBC_VERSION="$(dpkg-query -W -f='${Version}' "$AAVA_GLIBC_PACKAGE")" || exit 1; \
         echo "$AAVA_GLIBC_PACKAGE=$AAVA_GLIBC_VERSION"; \
-        dpkg --compare-versions "$AAVA_GLIBC_VERSION" ge '2.41-12+deb13u5' || exit 1; \
+        dpkg --compare-versions "$AAVA_GLIBC_VERSION" ge '2.41-12+deb13u6' || exit 1; \
     done && \
     if [ "$INCLUDE_LLAMA" = "true" ] || [ "$INCLUDE_MELOTTS" = "true" ] || [ "$INCLUDE_WHISPER_CPP" = "true" ] || [ "$INCLUDE_TONE" = "true" ]; then \
         apt-get install -y --no-install-recommends \
@@ -216,7 +221,7 @@ RUN apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-g
     && for AAVA_GLIBC_PACKAGE in libc6 libc-bin; do \
         AAVA_GLIBC_VERSION="$(dpkg-query -W -f='${Version}' "$AAVA_GLIBC_PACKAGE")" || exit 1; \
         echo "$AAVA_GLIBC_PACKAGE=$AAVA_GLIBC_VERSION"; \
-        dpkg --compare-versions "$AAVA_GLIBC_VERSION" ge '2.41-12+deb13u5' || exit 1; \
+        dpkg --compare-versions "$AAVA_GLIBC_VERSION" ge '2.41-12+deb13u6' || exit 1; \
     done \
     && rm -rf /var/lib/apt/lists/*
 

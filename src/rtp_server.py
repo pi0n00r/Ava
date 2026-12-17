@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 """
 RTP Server for External Media Integration with Asterisk.
 Handles bidirectional RTP audio streams for the AI voice agent.
@@ -59,7 +64,6 @@ class RTPServer:
     RTP_VERSION = 2
     RTP_HEADER_SIZE = 12
     SAMPLE_RATE = 8000  # Asterisk-side sample rate (codec-dependent)
-    SAMPLES_PER_PACKET = 160  # 20 ms @ 8 kHz
 
     def __init__(
         self,
@@ -293,7 +297,8 @@ class RTPServer:
             return False
 
         session.sequence_number = (session.sequence_number + 1) & 0xFFFF
-        session.timestamp = (session.timestamp + self.SAMPLES_PER_PACKET) & 0xFFFFFFFF
+        samples = len(chunk) if self.codec in {"ulaw", "alaw"} else len(chunk) // 2
+        session.timestamp = (session.timestamp + samples) & 0xFFFFFFFF
         session.frames_processed += 1
         return True
 
@@ -555,6 +560,8 @@ class RTPServer:
     def _decode_payload(self, payload: bytes) -> bytes:
         if self.codec == "ulaw":
             return audioop.ulaw2lin(payload, 2)
+        if self.codec == "alaw":
+            return audioop.alaw2lin(payload, 2)
         if self.codec == "slin16":
             return payload
         raise ValueError(f"Unsupported codec '{self.codec}'")
@@ -567,6 +574,8 @@ class RTPServer:
     def _payload_type_byte(self) -> int:
         if self.codec == "ulaw":
             return 0
+        if self.codec == "alaw":
+            return 8
         if self.codec == "slin16":
             return 11  # static payload type for L16/1 channel
         return 0

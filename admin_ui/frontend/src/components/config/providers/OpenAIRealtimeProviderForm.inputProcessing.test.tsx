@@ -1,3 +1,9 @@
+/* AI-NOTICE:Schema-Version=0.1
+ * AI-NOTICE:License=AGPL-3.0-or-later
+ * AI-NOTICE:Project=Ava
+ * AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+ */
+
 // @vitest-environment jsdom
 import { useState } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
@@ -15,6 +21,16 @@ function Editor({ initial, saved }: { initial: Record<string, any>; saved: (valu
 }
 
 describe('OpenAI-only input processing controls', () => {
+    it('opts into a one-call mini fallback without replacing the selected model', () => {
+        const saved = vi.fn();
+        render(<Editor initial={{ model: 'gpt-realtime-2' }} saved={saved} />);
+        const toggle = screen.getByLabelText('Allow mini fallback');
+        expect(toggle).not.toBeChecked();
+        fireEvent.click(toggle);
+        fireEvent.click(screen.getByText('Save fixture'));
+        expect(saved).toHaveBeenCalledWith({ model: 'gpt-realtime-2', allow_mini_fallback: true });
+    });
+
     it('switches modes without losing zero values, server tuning, or unrelated settings', () => {
         const saved = vi.fn();
         render(<Editor initial={{ turn_detection: server, model: 'gpt-realtime', custom: 'keep' }} saved={saved} />);

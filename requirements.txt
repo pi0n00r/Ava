@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 # Core ARI and WebSocket dependencies
 ari==0.1.3
 websockets==17.4
@@ -36,12 +41,12 @@ openai>=2.44.0
 
 # Google Auth for Vertex AI Live API OAuth2/ADC support (AAVA-191)
 # Only required when use_vertex_ai: true in provider config
-google-auth>=2.56.2
+google-auth>=2.63.4
 
 # Google Calendar API client for business calendar tool
-google-api-python-client>=2.198.0
+google-api-python-client>=2.201.0
 
 # Microsoft Calendar API client for business calendar tool
-msal>=1.37.0
-portalocker>=3.2.0
-azure-cognitiveservices-speech>=1.41.0
+msal>=1.39.0
+portalocker>=4.4.2
+azure-cognitiveservices-speech>=1.53.0

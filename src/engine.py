@@ -2024,6 +2024,9 @@ class Engine:
             session.google_playback_drained_monotonic = 0.0
             session.google_output_emission_end_monotonic = 0.0
             session.google_output_interrupted = False
+            session.google_drain_speech_response_id = 0
+            session.google_drain_pending_response_id = 0
+            session.google_drain_pending_monotonic = 0.0
 
         active = getattr(self, "_agent_output_active_calls", None)
         if active is None:
@@ -2158,6 +2161,10 @@ class Engine:
             await self._fail_google_audio_playback(call_id, "google_audio_drain_timeout")
             return
         getattr(self, "_agent_output_active_calls", set()).discard(call_id)
+        if google_provider:
+            session.google_drain_speech_response_id = 0
+            session.google_drain_pending_response_id = 0
+            session.google_drain_pending_monotonic = 0.0
 
         if drained and protected_google and not session.google_output_interrupted:
             # The drain observer already waited this quiet tail. Credit it rather
@@ -5494,7 +5501,7 @@ class Engine:
         return getattr(self, "provider_kinds", {}).get(provider_name) or provider_name
 
     def _google_live_full_duplex_barge_in(self, provider_name: str, provider: Any) -> bool:
-        """Keep the new interruption mode scoped to the configured 3.8 instance."""
+        """Keep provider-owned interruption scoped to the configured Google Live instance."""
         if self._get_provider_kind(provider_name) != "google_live":
             return False
         check = getattr(provider, "uses_full_duplex_barge_in", None)
@@ -6174,6 +6181,8 @@ class Engine:
         if not isinstance(fmt, dict) or not audio:
             return audio
         encoding = str(fmt.get("encoding") or fmt.get("format") or "mulaw").strip().lower()
+        if encoding in ("alaw", "a-law", "g711_alaw"):
+            return pcm16le_to_mulaw(audioop.alaw2lin(audio, 2))
         if encoding not in ("slin", "slin16", "linear16", "pcm16", "pcm"):
             return audio
         try:
@@ -13324,7 +13333,14 @@ class Engine:
             if not getattr(session, "vad_state", None):
                 session.vad_state = {}
             td = session.vad_state.setdefault("pipeline_talk_detect", {})
-            if bool(td.get("enabled", False)):
+            if td.get("enabled") or td.get("enabling"):
+                return
+            if session.cleanup_in_progress or session.cleanup_completed or call_id in _cleanup_in_progress:
+                return
+            # Asterisk serializes channel variable writes behind playback. A looping
+            # tone would prevent the pipeline that stops it from ever starting.
+            if getattr(session, "connection_audio_playback_id", None):
+                td["deferred"] = True
                 return
             silence_ms = int(getattr(cfg, "pipeline_talk_detect_silence_ms", 1200))
             talking_thr = int(getattr(cfg, "pipeline_talk_detect_talking_threshold", 256))
@@ -13338,7 +13354,19 @@ class Engine:
                 talking_thr = int(profile_threshold)
                 threshold_source = "audio_profile"
             value = f"{silence_ms},{talking_thr}"
-            ok = await self.ari_client.set_channel_var(channel_id, "TALK_DETECT(set)", value)
+            td["enabling"] = True
+            try:
+                ok = await asyncio.wait_for(
+                    self.ari_client.set_channel_var(channel_id, "TALK_DETECT(set)", value),
+                    timeout=2.0,
+                )
+            except asyncio.TimeoutError:
+                logger.warning("TALK_DETECT setup timed out", call_id=call_id)
+                return
+            finally:
+                td.pop("enabling", None)
+            if session.cleanup_in_progress or session.cleanup_completed or call_id in _cleanup_in_progress:
+                return
             td.update(
                 {
                     "enabled": bool(ok),
@@ -13493,7 +13521,36 @@ class Engine:
             if last_barge_in_ts and (now - last_barge_in_ts) * 1000 < cooldown_ms:
                 return
 
+            google = self._google_long_audio_provider(session)
+            drain = getattr(self, "_provider_output_drain_tasks", {}).get(call_id)
+            pending_google_response_id = 0
+            if google and google.uses_full_duplex_barge_in() and drain and not drain.done():
+                response_id = google._playback_completed_response_id
+                session.google_drain_speech_response_id = response_id
+                if (
+                    response_id
+                    and session.google_drain_pending_response_id == response_id
+                    and 0 <= time.monotonic() - session.google_drain_pending_monotonic <= 0.5
+                ):
+                    pending_google_response_id = response_id
+                session.google_drain_pending_response_id = 0
+                session.google_drain_pending_monotonic = 0.0
             await self._no_input_note_activity(call_id, "asterisk:talk_detect_barge_in")
+
+            # The inactivity watchdog still needs the qualified TALK_DETECT
+            # start and finish pair during a warning. Only Google can confirm
+            # an interruption in full duplex, so echo cannot flush playback.
+            if self._google_live_full_duplex_barge_in(
+                session.provider_name, getattr(self, "_call_providers", {}).get(call_id)
+            ):
+                if pending_google_response_id:
+                    await self._apply_barge_in_action(
+                        call_id,
+                        source="provider_event",
+                        reason="google_buffered_caller_speech_before_talk",
+                        google_drain_response_id=pending_google_response_id,
+                    )
+                return
 
             # The event may have entered this handler while playback was gated
             # and then waited behind stream/session cleanup. Revalidate after
@@ -13561,6 +13618,8 @@ class Engine:
             if not session:
                 return
             call_id = session.call_id
+            # A delayed Google transcript can confirm the speech after TALK
+            # finish. The response/drain boundary retires this evidence.
             logger.debug("TalkDetect finished", call_id=call_id, channel_id=channel_id)
             await self._no_input_note_input_state(call_id, False, "asterisk:talk_detect")
             
@@ -14542,6 +14601,18 @@ class Engine:
         except Exception:
             logger.debug("Failed to persist abandoned call record", channel_id=channel_id, exc_info=True)
 
+    def _history_turn_count(self, session: CallSession) -> int:
+        samples = len(getattr(session, "turn_latencies_ms", None) or [])
+        if self._get_provider_kind(session.provider_name) != "local" or session.pipeline_name:
+            return samples
+        # Local Full can omit latency samples, particularly on a tool turn.
+        caller_turns = sum(
+            1 for message in session.conversation_history or []
+            if isinstance(message, dict) and message.get("role") == "user"
+            and isinstance(message.get("content"), str) and message["content"].strip()
+        )
+        return caller_turns or samples
+
     async def _persist_call_history(self, session: CallSession, call_id: str) -> None:
         """Persist call record to history database (Milestone 21)."""
         history_call_id = getattr(session, "history_call_id", None) or call_id
@@ -14624,7 +14695,7 @@ class Engine:
                 post_call_tool_calls=[],
                 avg_turn_latency_ms=avg_latency,
                 max_turn_latency_ms=max_latency,
-                total_turns=len(turn_latencies),
+                total_turns=self._history_turn_count(session),
                 caller_audio_format=session.caller_audio_format,
                 codec_alignment_ok=session.codec_alignment_ok,
                 barge_in_count=barge_in_count,
@@ -16730,7 +16801,9 @@ class Engine:
             return 0
         return max(0, suppress_ms)
 
-    async def _apply_barge_in_action(self, call_id: str, *, source: str, reason: str) -> None:
+    async def _apply_barge_in_action(
+        self, call_id: str, *, source: str, reason: str, google_drain_response_id: Optional[int] = None,
+    ) -> None:
         """Apply platform-owned barge-in actions (flush local output only).
 
         Contract (Option 2):
@@ -16753,6 +16826,37 @@ class Engine:
                 return
 
             provider = (getattr(self, "_call_providers", {}) or {}).get(call_id)
+            if google_drain_response_id is not None:
+                # Recheck ownership after the session lookup. A delayed speech
+                # fragment must never stop a new reply, transfer or farewell.
+                drain = getattr(self, "_provider_output_drain_tasks", {}).get(call_id)
+                google = self._google_long_audio_provider(session)
+                cfg = getattr(self.config, "barge_in", None)
+                if not cfg or not getattr(cfg, "enabled", True):
+                    return
+                cooldown_ms = int(getattr(cfg, "cooldown_ms", 500))
+                if session.last_barge_in_ts and (time.time() - session.last_barge_in_ts) * 1000 < cooldown_ms:
+                    return
+                if (not google or not drain or drain.done() or session.cleanup_in_progress
+                        or session.cleanup_after_tts or session.pending_deferred_transfer is not None):
+                    return
+                if session.google_drain_speech_response_id != google_drain_response_id:
+                    if (
+                        not session.google_drain_speech_response_id
+                        and google_drain_response_id
+                        == google._audio_response_id
+                        == google._playback_response_id
+                        == google._playback_completed_response_id
+                    ):
+                        # Provider transcript and ARI TALK can arrive in either
+                        # order. Retain only the current drain, briefly.
+                        session.google_drain_pending_response_id = google_drain_response_id
+                        session.google_drain_pending_monotonic = time.monotonic()
+                    return
+                if not google.claim_buffered_interruption(google_drain_response_id):
+                    return
+                session.google_drain_pending_response_id = 0
+                session.google_drain_pending_monotonic = 0.0
             # Grok may have finished generating while its transfer handoff is
             # still queued locally. Local VAD/TalkDetect and delayed provider
             # events must preserve the same tail as Grok's speech-start path.
@@ -16769,7 +16873,6 @@ class Engine:
             # Publish the accepted interruption before playback cleanup can
             # yield. A pipeline recovery request may finish while stop/drain
             # is still pending, before STT has a replacement transcript.
-            import time
             session.last_barge_in_ts = time.time()
             session.barge_in_count = int(getattr(session, "barge_in_count", 0) or 0) + 1
             local_provider_notified = False
@@ -17399,8 +17502,7 @@ class Engine:
                 q = self._pipeline_queues.get(caller_channel_id)
                 if q:
                     try:
-                        self._note_pipeline_input_audio(session, pcm_16k)
-                        q.put_nowait(self._pipeline_audio_item(session, pcm_16k))
+                        self._queue_transport_pipeline_pcm(session, q, pcm_16k, pcm_sample_rate)
                         logger.debug("Transport audio routed to pipeline queue", call_id=caller_channel_id, source=source, bytes=len(pcm_16k))
                     except Exception as exc:
                         logger.warning("Pipeline queue full or unavailable", call_id=caller_channel_id, source=source, error=str(exc))
@@ -17676,8 +17778,7 @@ class Engine:
                 q = self._pipeline_queues.get(caller_channel_id)
                 if q:
                     try:
-                        self._note_pipeline_input_audio(session, pcm_16k)
-                        q.put_nowait(self._pipeline_audio_item(session, pcm_16k))
+                        self._queue_transport_pipeline_pcm(session, q, pcm_16k, pcm_sample_rate)
                         return
                     except asyncio.QueueFull:
                         logger.debug("Pipeline queue full; dropping transport frame", call_id=caller_channel_id, source=source)
@@ -18205,6 +18306,11 @@ class Engine:
             # there is no active agent response to cancel.
             if etype in ("ProviderBargeIn", "interruption", "UserStartedSpeaking", "CallerSpeechStarted"):
                 await self._no_input_note_activity(call_id, f"provider:{etype}")
+                if etype == "CallerSpeechStarted" and event.get("google_drain_response_id"):
+                    await self._apply_barge_in_action(
+                        call_id, source="provider_event", reason="google_buffered_caller_speech",
+                        google_drain_response_id=event["google_drain_response_id"],
+                    )
                 if etype in ("UserStartedSpeaking", "CallerSpeechStarted"):
                     return
             if etype == "ConversationText" and str(event.get("role") or "").lower() == "user":
@@ -20736,6 +20842,24 @@ class Engine:
         except (TypeError, ValueError, audioop.error):
             pass
 
+    def _queue_transport_pipeline_pcm(
+        self, session: CallSession, queue: asyncio.Queue, pcm: bytes, sample_rate: int
+    ) -> None:
+        """The STT queue carries PCM16 at 16 kHz regardless of the RTP engine rate."""
+        if (
+            not self.session_store.is_current_call(session)
+            or not pcm or len(pcm) % 2 or sample_rate <= 0
+        ):
+            return
+        if sample_rate != PIPELINE_STT_SAMPLE_RATE_HZ:
+            pcm, session.pipeline_16k_resample_state = resample_audio(
+                pcm, sample_rate, PIPELINE_STT_SAMPLE_RATE_HZ,
+                state=session.pipeline_16k_resample_state,
+            )
+        if pcm:
+            self._note_pipeline_input_audio(session, pcm)
+            queue.put_nowait(self._pipeline_audio_item(session, pcm))
+
     def _pipeline_audio_item(self, session: CallSession, pcm16: bytes):
         transfer = (self._tool_config_for_session(session).get("tools") or {}).get("transfer") or {}
         recovery = transfer.get("structured_recovery") if isinstance(transfer, dict) else None
@@ -20790,6 +20914,9 @@ class Engine:
             await self._enable_pipeline_talk_detect(session)
         except Exception:
             logger.debug("Pipeline talk detect enable failed", call_id=call_id, exc_info=True)
+        if (call_id in self._pipeline_tasks or self._pipeline_queues.get(call_id) is not q
+                or session.cleanup_in_progress or session.cleanup_completed or call_id in _cleanup_in_progress):
+            return
         task = asyncio.create_task(self._pipeline_runner(call_id))
         self._pipeline_tasks[call_id] = task
         logger.info("Pipeline runner started", call_id=call_id, pipeline=session.pipeline_name)
@@ -21265,7 +21392,8 @@ class Engine:
                                 await self._stop_connection_audio(
                                     session, reason="pipeline-greeting-file-ready"
                                 )
-                                await self.playback_manager.play_audio(call_id, bytes(tts_bytes), "pipeline-tts-greeting")
+                                audio = self._pipeline_audio_for_file_playback(pipeline.tts_options, bytes(tts_bytes))
+                                await self.playback_manager.play_audio(call_id, audio, "pipeline-tts-greeting")
                                 
                                 # AAVA-85: Persist greeting to session history so it appears in email summary
                                 try:
@@ -21701,6 +21829,20 @@ class Engine:
                     response_text = ""
                     tool_calls = []
                     _streaming_handled = False  # Set True when streaming overlap played audio + recorded history
+                    _stream_retry = False
+                    from src.tools.parser import StreamingMarkupFilter, StreamingSentenceBuffer, extract_text_without_tools
+                    from src.tools.registry import ToolRegistry
+                    spoken_tool_names = {str(n) for n in ((llm_options or {}).get("tools") or [])}
+                    spoken_tool_names |= {alias for alias, canonical in ToolRegistry.TOOL_ALIASES.items()
+                                          if canonical in spoken_tool_names}
+
+                    def clean_stream_reply(text: str) -> str:
+                        markup = StreamingMarkupFilter()
+                        return extract_text_without_tools(
+                            markup.feed(text) + markup.flush(),
+                            strict_bare=True, tool_names=spoken_tool_names,
+                        ).strip()
+
                     turn_start_time = time.time()  # Track turn latency for call history
                     
                     pipeline_label = getattr(session, 'pipeline_name', None) or 'none'
@@ -21873,9 +22015,10 @@ class Engine:
                             policy_source=_overlap_source,
                             tools_configured=bool((llm_options or {}).get("tools")),
                         )
-                        _SENTENCE_RE = re.compile(r"[.!?]\s+")
-                        sentence_buffer = ""
-                        full_response_text = ""
+                        sentences = StreamingSentenceBuffer()
+                        markup_filter = StreamingMarkupFilter()
+                        spoken_text = ""
+                        full_response_text = ""  # retained only for interrupted delivery audit
                         first_tts_ts: Optional[float] = None
 
                         stream_q: asyncio.Queue = asyncio.Queue(maxsize=256)
@@ -22005,25 +22148,33 @@ class Engine:
                                     call_id, session, stage="stream-token"
                                 ):
                                     raise _PipelinePlaybackInterrupted(call_id)
-                                sentence_buffer += token
-                                full_response_text += token
-
-                                match = _SENTENCE_RE.search(sentence_buffer)
-                                if match:
-                                    split_pos = match.end()
-                                    to_speak = sentence_buffer[:split_pos].strip()
-                                    sentence_buffer = sentence_buffer[split_pos:]
-
+                                full_response_text += token or ""
+                                for sentence in sentences.feed(markup_filter.feed(token or "")):
+                                    to_speak = extract_text_without_tools(
+                                        sentence, strict_bare=True, tool_names=spoken_tool_names,
+                                    ).strip()
                                     if to_speak:
+                                        spoken_text += to_speak + " "
                                         await _speak(to_speak)
 
-                            # Flush remaining sentence buffer
+                            # Flush remaining safe speech
                             if not self._pipeline_output_allowed(
                                 call_id, session, stage="stream-remainder"
                             ):
                                 raise _PipelinePlaybackInterrupted(call_id)
-                            remainder = sentence_buffer.strip()
+                            trailing = markup_filter.flush()
+                            for sentence in sentences.feed(trailing):
+                                to_speak = extract_text_without_tools(
+                                    sentence, strict_bare=True, tool_names=spoken_tool_names,
+                                ).strip()
+                                if to_speak:
+                                    spoken_text += to_speak + " "
+                                    await _speak(to_speak)
+                            remainder = extract_text_without_tools(
+                                sentences.flush(), strict_bare=True, tool_names=spoken_tool_names,
+                            ).strip()
                             if remainder:
+                                spoken_text += remainder
                                 await _speak(remainder)
 
                             if tts_stream_task is not None:
@@ -22091,6 +22242,7 @@ class Engine:
                             if stream_id is not None:
                                 return
                             full_response_text = ""
+                            spoken_text = ""
                         finally:
                             if tts_stream_task is not None:
                                 if not tts_stream_task.done():
@@ -22120,8 +22272,8 @@ class Engine:
                             if close_cancelled is not None:
                                 raise close_cancelled
 
-                        if full_response_text.strip():
-                            response_text = full_response_text.strip()
+                        if spoken_text.strip():
+                            response_text = spoken_text.strip()
                             _streaming_handled = True
                             conversation_history.append(_ts_msg("user", transcript_text))
                             conversation_history.append(_ts_msg("assistant", response_text))
@@ -22231,7 +22383,8 @@ class Engine:
 
                             # Fall through to tool execution below if tool calls were found
                         else:
-                            # Streaming produced no text — likely a tool-call-only response.
+                            # Streaming produced no speakable text; keep hidden markup out of the retry.
+                            _stream_retry = True
                             _pending_tools = getattr(pipeline.llm_adapter, "_pending_tool_calls_by_call", {}).get(call_id) or []
                             if _pending_tools:
                                 tool_calls = list(_pending_tools)
@@ -22277,6 +22430,8 @@ class Engine:
                         else:
                             response_text = (str(llm_result) or "").strip()
                             tool_calls = []
+                        if _stream_retry and response_text:
+                            response_text = clean_stream_reply(response_text)
 
                         if response_text and not tool_calls and isinstance(llm_result, LLMResponse):
                             recovery = await self._pipeline_transfer_recovery(
@@ -22619,7 +22774,7 @@ class Engine:
                                 try:
                                     playback_id = await self.playback_manager.play_audio(
                                         call_id,
-                                        bytes(tts_bytes),
+                                        self._pipeline_audio_for_file_playback(pipeline.tts_options, bytes(tts_bytes)),
                                         "pipeline-tts",
                                     )
                                     try:
@@ -22790,7 +22945,8 @@ class Engine:
                                                     if chunk:
                                                         wait_bytes.extend(chunk)
                                                 if wait_bytes:
-                                                    wait_pid = await self.playback_manager.play_audio(call_id, bytes(wait_bytes), "pipeline-wait")
+                                                    wait_audio = self._pipeline_audio_for_file_playback(pipeline.tts_options, bytes(wait_bytes))
+                                                    wait_pid = await self.playback_manager.play_audio(call_id, wait_audio, "pipeline-wait")
                                                     if wait_pid:
                                                         await self.playback_manager.wait_for_playback_end(
                                                             call_id,
@@ -24433,6 +24589,14 @@ class Engine:
             session.connection_audio_playback_id = None
             session.connection_audio_media_uri = None
             session.connection_audio_started_ts = 0.0
+            td = (getattr(session, "vad_state", None) or {}).get("pipeline_talk_detect", {})
+            if (td.pop("deferred", False) and reason != "call-cleanup"
+                    and not session.cleanup_in_progress and not session.cleanup_completed
+                    and session.call_id not in _cleanup_in_progress):
+                self._fire_and_forget_for_call(
+                    session.call_id, self._enable_pipeline_talk_detect(session),
+                    name=f"talk-detect-{session.call_id}",
+                )
             try:
                 await self._save_session(session)
             except Exception:
@@ -25614,6 +25778,11 @@ class Engine:
                     adapter=type(adapter).__name__,
                     wire_sample_rate=wire_rate,
                 )
+        # Adapters with flat output settings can override a stale nested
+        # format. Use the same per-call format for streaming and file output.
+        resolve_format = getattr(type(adapter), "effective_output_format", None)
+        if resolve_format is not None:
+            resolution.tts_options["format"] = resolve_format(adapter, resolution.tts_options)
         resolution.tts_options["_wideband_output_applied"] = wideband_applied
         resolution.tts_options["_output_resampler_resolved"] = True
         logger.info(

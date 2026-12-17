@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 """Replay the recorded Google burst and pin isolation/cancellation boundaries."""
 import asyncio
 import base64
@@ -58,6 +63,7 @@ def bare_engine(p, *, coalesce=False, continuous=True):
     e._call_bg_tasks = {}
     e._provider_output_operations = {}
     e._provider_output_drain_tasks = {}
+    e._pipeline_forced = {}
     e._agent_output_active_calls = set()
     e._runtime_alignment_logged = set()
     e.provider_alignment_issues = {}
@@ -683,9 +689,10 @@ async def test_other_continuous_provider_audio_and_fallback_input_are_unchanged(
     assert e._maybe_provider_barge_in_fallback.await_count == 2
     for forwarded, fallback in zip(p.send_audio.await_args_list, e._maybe_provider_barge_in_fallback.await_args_list):
         assert forwarded.args[0] == fallback.kwargs['pcm16']
-    assert any(p.send_audio.await_args.args[0])
     if squelch:
         assert not any(p.send_audio.await_args_list[0].args[0])
+    else:
+        assert any(p.send_audio.await_args.args[0])
 
 
 @pytest.mark.asyncio
@@ -780,3 +787,126 @@ async def test_pending_transfer_suspends_google_ingress_and_interruption_detecti
     await e._audiosocket_handle_audio('ingress', caller_frame())
     p.send_audio.assert_not_awaited()
     e._maybe_provider_barge_in_fallback.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["gemini-3.8-live", "gemini-4-live", "gemini-live-1"])
+async def test_duplex_caller_transcript_interrupts_only_the_current_buffered_reply(model):
+    p = provider()
+    p.config.llm_model = model
+    e, s = bare_engine(p)
+    s.media_rx_confirmed = True
+    e.no_input_watchdog = None
+    e.config.barge_in = SimpleNamespace(enabled=True)
+    await e.session_store.upsert_call(s)
+    await e.session_store.set_gating_token(s.call_id, "stream-token")
+    p.on_event = e.on_provider_event
+    p._session_store = e.session_store
+    release = asyncio.Event()
+
+    async def hold_drain(*args, **kwargs):
+        await release.wait()
+        return True
+
+    e._wait_for_call_audio_drain = hold_drain
+    try:
+        await p._handle_server_content({"serverContent": {**audio_content(), "generationComplete": True}})
+        q = e._provider_stream_queues[s.call_id]
+        assert q.pending_bytes and s.call_id in e._provider_output_drain_tasks
+        s.tts_started_ts = 1
+        event = {"channel": {"id": s.caller_channel_id}}
+        await p._handle_server_content({"serverContent": {"inputTranscription": {"text": "..."}}})
+        assert not q.closed and not s.barge_in_count
+        await e._handle_channel_talking_started(event)
+        await e._handle_channel_talking_finished(event)
+        await p._handle_server_content({"serverContent": {"inputTranscription": {"text": "Wait"}}})
+        assert q.closed and q.pending_bytes == 0
+        assert s.barge_in_count == 1
+        await p._handle_server_content({"serverContent": {"inputTranscription": {"text": " please"}}})
+        assert s.barge_in_count == 1
+        await p._handle_server_content({"serverContent": {"turnComplete": True}})
+        e._terminate_call_after_audio.assert_not_awaited()
+        await p._handle_server_content({"serverContent": audio_content()})
+        assert p._audio_response_id == 2
+        assert not e._provider_stream_queues[s.call_id].closed
+    finally:
+        release.set()
+        await asyncio.gather(*e._provider_output_drain_tasks.values(), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fresh", [True, False])
+async def test_duplex_transcript_before_talk_requires_current_short_lived_corroboration(fresh):
+    p = provider()
+    p.config.llm_model = "gemini-4-live"
+    e, s = bare_engine(p)
+    s.media_rx_confirmed = True
+    e.no_input_watchdog = None
+    e.config.barge_in = SimpleNamespace(enabled=True)
+    await e.session_store.upsert_call(s)
+    await e.session_store.set_gating_token(s.call_id, "stream-token")
+    p.on_event = e.on_provider_event
+    p._session_store = e.session_store
+    release = asyncio.Event()
+
+    async def hold_drain(*args, **kwargs):
+        await release.wait()
+        return True
+
+    e._wait_for_call_audio_drain = hold_drain
+    try:
+        await p._handle_server_content({"serverContent": {**audio_content(), "generationComplete": True}})
+        q = e._provider_stream_queues[s.call_id]
+        s.tts_started_ts = 1
+        await p._handle_server_content({"serverContent": {"inputTranscription": {"text": "Wait"}}})
+        assert not q.closed and not s.barge_in_count
+        assert s.google_drain_pending_response_id == 1
+        if not fresh:
+            s.google_drain_pending_monotonic -= 1
+        await e._handle_channel_talking_started({"channel": {"id": s.caller_channel_id}})
+        assert q.closed is fresh
+        assert s.barge_in_count == int(fresh)
+        assert not s.google_drain_pending_response_id
+    finally:
+        release.set()
+        await asyncio.gather(*e._provider_output_drain_tasks.values(), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["stale", "generating", "drained", "transfer", "farewell", "cleanup", "legacy", "cooldown"])
+async def test_duplex_late_transcript_preserves_unrelated_or_terminal_playback(case):
+    p = provider()
+    p.config.llm_model = "gemini-4-live"
+    e, s = bare_engine(p)
+    e.no_input_watchdog = None
+    s.media_rx_confirmed = True
+    e.config.barge_in = SimpleNamespace(enabled=True, cooldown_ms=500)
+    if case == "cooldown":
+        import time
+        s.last_barge_in_ts = time.time()
+    s.google_drain_speech_response_id = 1 if case == "stale" else 2
+    p._audio_response_id = p._playback_response_id = p._playback_completed_response_id = 2
+    drain = asyncio.get_running_loop().create_future()
+    e._provider_output_drain_tasks[s.call_id] = drain
+    if case == "generating":
+        p._in_audio_burst = True
+    elif case == "drained":
+        drain.set_result(True)
+    elif case == "transfer":
+        s.pending_deferred_transfer = {"id": "pending"}
+    elif case == "farewell":
+        s.cleanup_after_tts = True
+    elif case == "cleanup":
+        s.cleanup_in_progress = True
+    elif case == "legacy":
+        p.config.full_duplex_barge_in_3_8 = False
+    await e.session_store.upsert_call(s)
+    try:
+        await e.on_provider_event({
+            "type": "CallerSpeechStarted", "call_id": s.call_id,
+            "google_drain_response_id": 1 if case == "stale" else 2,
+        })
+        e.streaming_playback_manager.stop_streaming_playback.assert_not_awaited()
+        assert not p._locally_interrupted_response_id
+    finally:
+        drain.cancel()

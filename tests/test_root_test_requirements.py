@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 """The CI test union retains complete constraints and refuses silent pin drift."""
 from pathlib import Path
 import shutil
@@ -13,7 +18,6 @@ def test_complete_canonical_union_preserves_extras_and_compatible_constraints():
     assert 'ruamel.yaml==0.19.1' in result
     assert 'passlib[bcrypt]==1.7.4' in result
     assert 'pydantic>=2.13.4' in result and 'pydantic==2.14.3' in result
-    assert 'google-api-python-client>=2.198.0' in result
     assert 'google-api-python-client>=2.201.0' in result
     for relative in ('requirements.txt', 'requirements-dev.txt', 'admin_ui/backend/requirements.txt'):
         for raw in (ROOT / relative).read_text().splitlines():

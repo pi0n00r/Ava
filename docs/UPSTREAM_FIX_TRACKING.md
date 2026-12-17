@@ -1,0 +1,53 @@
+# Upstream fix tracking
+
+This maintained 7.x line reviews upstream changes for corrections to existing functionality. It does not import a new provider or the 8.x migration merely because upstream changed its major version.
+
+Review checkpoint: `hkjarral/AVA-AI-Voice-Agent-for-Asterisk` `701136f5e08b292f16c58dd58a2ff88696bd9e85` (2026-12-17). New upstream commits require a new review.
+
+| Upstream | Change | 7.x disposition |
+| --- | --- | --- |
+| [`b08dab36`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/b08dab36) | release: AVA 8.0.0 (#968) | Excluded: 8.0 release |
+| [`40fac36f`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/40fac36f) | ci: re-pin the 8.0 recovery-identity baseline to the published commit (#983) | Excluded: 8.0 CI identity |
+| [`7b69d6fe`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/7b69d6fe) | docs(release): record v8.0.0 published facts and box qualification (#982) | Excluded: 8.0 release facts |
+| [`d6867975`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/d6867975) | docs: link the AVA 8.0 overview video from README and release notes (#985) | Excluded: 8.0 release media |
+| [`b0943a62`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/b0943a62) | docs(release): record the 8.0.0 live-call results per provider pair (#984) | Excluded: 8.0 call qualification notes |
+| [`76b3702e`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/76b3702e) | docs(upgrade): document the data/ group refusal in Prepare for 8.0 and the lxcfs preflight limit (#988) | Deferred: 8.0 upgrade documentation |
+| [`9b6df563`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/9b6df563) | ci: skip the test, build and image-size jobs for docs-only changes (#989) | Excluded: CI docs-only scheduling |
+| [`45d7ab1b`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/45d7ab1b) | fix(upgrade): qualify Agents and settings preparation checks (#990) | Deferred: 8.0 upgrade preparation |
+| [`b5e548d1`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/b5e548d1) | test(chat): stabilize action-rejection fixture identifiers (#993) | Excluded: test fixture only |
+| [`d2d775f0`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/d2d775f0) | fix(config): declare the local-hybrid language-model provider (#992) | Excluded: new local-hybrid provider |
+| [`9b38cebd`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/9b38cebd) | fix(config): declare the CAMB AI pipeline providers (#994) | Excluded: new CAMB providers |
+| [`311edd53`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/311edd53) | test(message-save): add contract, capability probe and reference receiver (#998) | Deferred: message-save reference tests |
+| [`056bd0dc`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/056bd0dc) | Fix Gnani Evon verification for OpenAI-compatible chat (#1000) | Excluded: new Gnani provider |
+| [`f1413c55`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/f1413c55) | fix(tools): accept non-object raw JSON from in-call HTTP tools (#1001) | Adapted: bounded non-object HTTP tool results |
+| [`2f821624`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/2f821624) | fix(outbound): harden post-answer safety-net writes with fail-closed verification (#978) | Pending: outbound post-answer safety-net requires separate 7.x adaptation |
+| [`dbbea8f6`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/dbbea8f6) | Harden CI skip decisions and verify Linux host detection (#1008) | Deferred: CI and host-detection checks |
+| [`b2bbe2f6`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/b2bbe2f6) | Stabilize Admin timing tests and bundle patched DOMPurify for both editors (#1009) | Adapted: patched DOMPurify |
+| [`02a6cc4d`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/02a6cc4d) | fix(pipeline): keep call config in tool continuations and handle follow-up results (#1004) (#1006) | Partial: Ollama results adapted; continuation engine remains pending |
+| [`cf441b6e`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/cf441b6e) | Replace python-jose and update Admin lint and test dependencies (#1011) | Adapted: PyJWT in Admin |
+| [`eb2d0863`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/eb2d0863) | Add an isolated SIP and hybrid call pilot and consolidate main CI (#1013) | Deferred: SIP pilot and CI, no runtime provider addition |
+| [`0cbd978b`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/0cbd978b) | Add read-only dependency and release reports and shared provider tests (#1014) | Deferred: reporting and shared-provider tests |
+| [`f2800873`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/f2800873) | Keep streaming audio and input gain state with the active conversation (#1015) | Partial: current-call resampler guard; full conversation state rewrite pending |
+| [`376a7aff`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/376a7aff) | Align Admin and engine dependencies and keep Monaco workers local (#1016) | Partial: existing client dependency floors; Monaco worker change pending |
+| [`571e0f0b`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/571e0f0b) | Update Admin icons to Lucide 1.89 and stabilize the FreePBX drawer focus test (#1017) | Deferred: Admin icon/focus maintenance |
+| [`4cfb124a`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/4cfb124a) | Update Local AI inference, speech recognition and resampling dependencies (#1018) | Pending: Local AI dependency refresh requires a rebuilt GPU base |
+| [`5aa88892`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/5aa88892) | Wait for SQLite schema discovery during concurrent Agent file imports (#1019) | Pending: concurrent Agent file-import schema check |
+| [`97937950`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/97937950) | Fix upgrade preparation on installer layouts and web memory checks under lxcfs (#1020) | Deferred: 8.0 upgrade preparation |
+| [`98fdbe18`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/98fdbe18) | Patch six HIGH advisories in AVA runtime images and Docker plugins (#1022) | Adapted: runtime and Docker plugin floors |
+| [`e2b4afe2`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/e2b4afe2) | Fix ExternalMedia RTP audio conversion and OpenAI Realtime model rejection (#1023) | Adapted: RTP conversion and OpenAI Realtime rejection |
+| [`fa462676`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/fa462676) | Unblock hybrid ringback and correct pipeline file playback (#1024) | Adapted: ringback and pipeline playback |
+| [`c9ecf049`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/c9ecf049) | Handle late Grok hangup events and count Local Full caller turns (#1025) | Adapted: Grok hangup and Local Full turns |
+| [`f8bd8b84`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/f8bd8b84) | Recreate stopped containers without starting them and document LXC verification (#1026) | Pending: stopped-container upgrade behavior |
+| [`48827c51`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/48827c51) | Prepare AVA 8.0.1 and verify upgrade readiness against the selected release (#1021) | Excluded: 8.0.1 release preparation |
+| [`72e27279`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/72e27279) | Allow verified backups after restoring remapped Compose volumes (#1039) | Pending: remapped Compose-volume backup behavior |
+| [`416a45f9`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/416a45f9) | Migrate native OpenAI summaries and align wizard, CLI and Speech compatibility (#1040) | Adapted: native OpenAI summary, setup and CLI paths |
+| [`baa4261b`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/baa4261b) | Preserve verified knowledge vault identity across device changes (#1029) | Pending: knowledge-vault device identity |
+| [`3d40da9d`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/3d40da9d) | Keep hidden model markup out of streamed speech and retries (#1038) | Partial: streamed markup filter; retry ownership pending |
+| [`4002a1d4`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/4002a1d4) | Support Gemini 4 Live fast mode and finish farewell playback before hangup (#1041) | Adapted: Gemini 4 Live fast mode |
+| [`c45467e3`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/c45467e3) | Prepare AVA Core v8.0.2 for release (#1042) | Excluded: 8.0.2 release preparation |
+| [`e014bb3d`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/e014bb3d) | Credit v8.0.2 contributors in the README and require a matching release credit check | Excluded: 8.0.2 credits |
+| [`54cf93b9`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/54cf93b9) | Correct Vertex Gemini Live retirement and document saved model migrations (#1044) | Adapted: Vertex Gemini Live retirement |
+| [`cbab7c3f`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/cbab7c3f) | Keep Admin build identity and CLI results visible when the web updater fails (#1045) | Pending: Admin updater observation and CLI result visibility |
+| [`701136f5`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/701136f5) | Support Gemini Live 1 and Deepgram managed Luna and Terra in Admin and runtime (#1046) | Adapted: Gemini Live 1 and Deepgram managed models |
+
+"Adapted" means the relevant behavior was reworked for this fork. "Partial" and "Pending" identify upstream fixes that still need a separate 7.x design and test. Release notes describe only the selected behavior.

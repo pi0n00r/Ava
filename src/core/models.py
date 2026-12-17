@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 """
 Core data models for the Asterisk AI Voice Agent.
 
@@ -138,6 +143,8 @@ class CallSession:
     last_transcript: Optional[str] = None
     pipeline_speech_generation: int = 0  # accepted caller speech, including before STT finalizes
     pipeline_transcript_generation: int = 0
+    # Streaming conversion state belongs to this call, never to a recycled channel ID.
+    pipeline_16k_resample_state: Optional[tuple] = field(default=None, init=False, repr=False, compare=False)
     last_agent_response: Optional[str] = None
     # Resolved caller-inactivity policy and runtime details. The policy is
     # captured per call so a hot reload affects new calls without mutating an
@@ -171,6 +178,9 @@ class CallSession:
     google_playback_drained_monotonic: float = 0.0
     google_output_emission_end_monotonic: float = 0.0
     google_output_interrupted: bool = False
+    google_drain_speech_response_id: int = 0
+    google_drain_pending_response_id: int = 0
+    google_drain_pending_monotonic: float = 0.0
     # Call start on the same process-local clock, for windows that must not move
     # with wall-clock adjustments. Zero means unknown.
     start_monotonic: float = 0.0

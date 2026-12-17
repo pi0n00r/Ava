@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 """
 StreamingPlaybackManager - Handles streaming audio playback via AudioSocket/ExternalMedia.
 
@@ -1060,6 +1065,38 @@ class StreamingPlaybackManager:
                     # Enqueue provider chunk for downstream processing
                     await jitter_buffer.put(chunk)
                     
+                    # Normalize buffered_bytes accounting to target (egress) bytes so warm-up gating matches wire frame size
+                    try:
+                        if self.active_streams.get(call_id, {}).get("stream_id") == stream_id:
+                            info = self.active_streams[call_id]
+                            src_enc = self._canonicalize_encoding(info.get('source_encoding')) or "slin16"
+                            try:
+                                src_rate = int(info.get('source_sample_rate') or 0) or int(self.sample_rate)
+                            except Exception:
+                                src_rate = int(self.sample_rate)
+                            tgt_fmt = self._canonicalize_encoding(info.get('target_format')) or self._canonicalize_encoding(self.audiosocket_format) or "ulaw"
+                            try:
+                                tgt_rate = int(info.get('target_sample_rate') or 0) or int(self.sample_rate)
+                            except Exception:
+                                tgt_rate = int(self.sample_rate)
+                            if tgt_rate <= 0:
+                                tgt_rate = self._default_sample_rate_for_format(
+                                    tgt_fmt,
+                                    int(self.sample_rate),
+                                )
+                            src_bps = self._bytes_per_sample(src_enc)
+                            tgt_bps = self._bytes_per_sample(tgt_fmt)
+                            try:
+                                ratio = (tgt_bps / float(max(1, src_bps))) * (float(tgt_rate) / float(max(1, src_rate)))
+                                effective_ratio = ratio if self.audio_transport in {"websocket", "externalmedia"} else max(0.5, ratio)
+                                egress_bytes = int(max(1, round(len(chunk) * effective_ratio)))
+                            except Exception:
+                                egress_bytes = len(chunk)
+                            info['buffered_bytes'] = int(info.get('buffered_bytes', 0)) + egress_bytes
+                            info['queued_bytes'] = int(info.get('queued_bytes', 0)) + len(chunk)
+                    except Exception:
+                        pass
+
                     # 🧠 ADAPTIVE STREAMING: Characterize stream pattern during first 500ms
                     if call_id in self.stream_characterizers:
                         characterizer = self.stream_characterizers[call_id]
@@ -1090,38 +1127,6 @@ class StreamingPlaybackManager:
                                             pattern_type=pattern.type,
                                             optimal_buffer_ms=pattern.optimal_buffer_ms
                                         )
-
-                    # Normalize buffered_bytes accounting to target (egress) bytes so warm-up gating matches wire frame size
-                    try:
-                        if call_id in self.active_streams:
-                            info = self.active_streams[call_id]
-                            src_enc = self._canonicalize_encoding(info.get('source_encoding')) or "slin16"
-                            try:
-                                src_rate = int(info.get('source_sample_rate') or 0) or int(self.sample_rate)
-                            except Exception:
-                                src_rate = int(self.sample_rate)
-                            tgt_fmt = self._canonicalize_encoding(info.get('target_format')) or self._canonicalize_encoding(self.audiosocket_format) or "ulaw"
-                            try:
-                                tgt_rate = int(info.get('target_sample_rate') or 0) or int(self.sample_rate)
-                            except Exception:
-                                tgt_rate = int(self.sample_rate)
-                            if tgt_rate <= 0:
-                                tgt_rate = self._default_sample_rate_for_format(
-                                    tgt_fmt,
-                                    int(self.sample_rate),
-                                )
-                            src_bps = self._bytes_per_sample(src_enc)
-                            tgt_bps = self._bytes_per_sample(tgt_fmt)
-                            try:
-                                ratio = (tgt_bps / float(max(1, src_bps))) * (float(tgt_rate) / float(max(1, src_rate)))
-                                effective_ratio = ratio if self.audio_transport == "websocket" else max(0.5, ratio)
-                                egress_bytes = int(max(1, round(len(chunk) * effective_ratio)))
-                            except Exception:
-                                egress_bytes = len(chunk)
-                            info['buffered_bytes'] = int(info.get('buffered_bytes', 0)) + egress_bytes
-                            info['queued_bytes'] = int(info.get('queued_bytes', 0)) + len(chunk)
-                    except Exception:
-                        pass
 
                 except asyncio.TimeoutError:
                     # No audio chunk received within timeout
@@ -1461,6 +1466,9 @@ class StreamingPlaybackManager:
             pending += processed_chunk
 
         self.frame_remainders[call_id] = pending
+        if self.audio_transport == "externalmedia" and jitter_buffer.empty():
+            # Converted bytes are exact after the queued source chunks drain.
+            stream_info["buffered_bytes"] = len(pending)
         available_frames = self._estimate_available_frames(call_id, jitter_buffer, include_remainder=True)
         try:
             info = self.active_streams.get(call_id, {})
@@ -1769,10 +1777,10 @@ class StreamingPlaybackManager:
             # drain the jitter buffer and leave nothing for file playback fallback.
             try:
                 rem = self.frame_remainders.get(call_id, b"") or b""
-                # FIX: Append frame to end (chronological order), not prepend
-                # Previously: frame + rem (wrong - newest first)
-                # Now: rem + frame (correct - oldest first)
-                self.frame_remainders[call_id] = rem + frame
+                # RTP popped the oldest wire frame. Replay it before its tail.
+                self.frame_remainders[call_id] = (
+                    frame + rem if self.audio_transport == "externalmedia" else rem + frame
+                )
             except Exception:
                 pass
 
@@ -1987,6 +1995,10 @@ class StreamingPlaybackManager:
         return None
     
     def _process_websocket_chunk(self, call_id: str, chunk: bytes) -> bytes:
+        """Compatibility entry point for WebSocket audio conversion."""
+        return self._process_wire_chunk(call_id, chunk)
+
+    def _process_wire_chunk(self, call_id: str, chunk: bytes) -> bytes:
         """Convert provider audio to the immutable call wire format (PCM is LE)."""
         info = self.active_streams.get(call_id) or {}
         source = self._canonicalize_encoding(info.get("source_encoding")) or "slin16"
@@ -1996,7 +2008,7 @@ class StreamingPlaybackManager:
         if source not in {"ulaw", "alaw", "slin", "slin16"}:
             source = "slin"  # Unknown provider tokens are PCM16, as on AudioSocket.
         if target not in {"ulaw", "alaw", "slin", "slin16"}:
-            raise ValueError("Unsupported WebSocket audio encoding")
+            raise ValueError("Unsupported wire audio encoding")
         if source == target and source_rate == target_rate and source in {"ulaw", "alaw"}:
             if getattr(self, "diag_enable_taps", False) and info.get("diag_enabled"):
                 pcm = audioop.ulaw2lin(chunk, 2) if source == "ulaw" else audioop.alaw2lin(chunk, 2)
@@ -2007,9 +2019,13 @@ class StreamingPlaybackManager:
         elif source == "alaw":
             pcm = audioop.alaw2lin(chunk, 2)
         else:
-            pcm = info.pop("websocket_source_remainder", b"") + bytes(chunk)
+            remainder_key = (
+                "wire_source_remainder" if self.audio_transport == "externalmedia"
+                else "websocket_source_remainder"
+            )
+            pcm = info.pop(remainder_key, b"") + bytes(chunk)
             if len(pcm) % 2:
-                info["websocket_source_remainder"] = pcm[-1:]
+                info[remainder_key] = pcm[-1:]
                 pcm = pcm[:-1]
         if not pcm:
             return b""
@@ -2067,10 +2083,10 @@ class StreamingPlaybackManager:
         """Process audio chunk for streaming transport."""
         if not chunk:
             return None
-        if self.audio_transport == "websocket":
-            return self._process_websocket_chunk(call_id, chunk)
+        # RTPServer frames already encoded wire audio; convert before packetization.
+        if self.audio_transport in {"websocket", "externalmedia"}:
+            return self._process_wire_chunk(call_id, chunk)
 
-        # ExternalMedia/RTP path: pass-through (conversion handled by RTP layer)
         if self.audio_transport != "audiosocket":
             return chunk
 
@@ -3914,6 +3930,18 @@ class StreamingPlaybackManager:
             # suppress an otherwise healthy transport-recovery path.
             return self._stream_send_owner_current(call_id, stream_id, sess, stream_info)
 
+    def _rtp_fallback_mulaw(self, data: bytes, encoding: str, rate: int) -> bytes:
+        """Convert one homogeneous RTP fallback section to file playback audio."""
+        if not data or self._is_mulaw(encoding):
+            return data
+        if encoding == "alaw":
+            data = audioop.alaw2lin(data, 2)
+        elif len(data) % 2:
+            data = data[:-1]
+        if rate != 8000:
+            data, _ = resample_audio(data, rate, 8000)
+        return pcm16le_to_mulaw(data)
+
     async def _fallback_to_file_playback(
         self, 
         call_id: str, 
@@ -3945,6 +3973,7 @@ class StreamingPlaybackManager:
 
             # Collect any remaining audio chunks
             remaining_audio = bytearray()
+            wire_prefix = b""
             # Include any remainder frames already drained from the jitter buffer.
             # Otherwise, a failed first outbound send can leave nothing to play on fallback.
             try:
@@ -3954,7 +3983,12 @@ class StreamingPlaybackManager:
                     remaining_audio.extend(source_prefix)
                 elif rem:
                     mixed_silence = int(info.get('greeting_mixed_silence_bytes', 0)) if guard else 0
-                    remaining_audio.extend(rem[mixed_silence:])
+                    if self.audio_transport == "externalmedia":
+                        wire_prefix = bytes(rem[mixed_silence:])
+                    else:
+                        remaining_audio.extend(rem[mixed_silence:])
+                if self.audio_transport == "externalmedia" and not source_prefix:
+                    remaining_audio.extend(info.pop("wire_source_remainder", b""))
             except Exception:
                 pass
             if call_id in self.jitter_buffers:
@@ -4005,7 +4039,7 @@ class StreamingPlaybackManager:
                         remaining_audio.extend(chunk)
                         self._decrement_buffered_bytes(call_id, len(chunk))
             
-            if remaining_audio:
+            if wire_prefix or remaining_audio:
                 raw_buf = bytes(remaining_audio)
 
                 # Convert provider-encoded buffer to μ-law @ 8 kHz for Asterisk file playback
@@ -4019,23 +4053,29 @@ class StreamingPlaybackManager:
                     except Exception:
                         src_rate = self.sample_rate
 
-                    # Normalize to PCM16
-                    if self._is_mulaw(src_encoding):
-                        pcm = mulaw_to_pcm16le(raw_buf)
-                        src_rate = 8000
-                    elif guard and src_encoding == 'alaw':
-                        pcm = audioop.alaw2lin(raw_buf, 2)
-                        src_rate = 8000
+                    if self.audio_transport == "externalmedia":
+                        wire_codec = self._canonicalize_encoding(info.get("target_format")) or "ulaw"
+                        wire_rate = int(info.get("target_sample_rate") or 8000)
+                        mulaw_audio = self._rtp_fallback_mulaw(wire_prefix, wire_codec, wire_rate)
+                        mulaw_audio += self._rtp_fallback_mulaw(raw_buf, src_encoding, src_rate)
+                        if not mulaw_audio:
+                            return
                     else:
-                        pcm = raw_buf
-
-                    # Resample to 8 kHz for μ-law file playback
-                    if src_rate != 8000:
-                        pcm, _ = resample_audio(pcm, src_rate, 8000)
-
-                    # Convert to μ-law
-                    mulaw_audio = pcm16le_to_mulaw(pcm)
+                        if self._is_mulaw(src_encoding):
+                            pcm = mulaw_to_pcm16le(raw_buf)
+                            src_rate = 8000
+                        elif guard and src_encoding == 'alaw':
+                            pcm = audioop.alaw2lin(raw_buf, 2)
+                            src_rate = 8000
+                        else:
+                            pcm = raw_buf
+                        if src_rate != 8000:
+                            pcm, _ = resample_audio(pcm, src_rate, 8000)
+                        mulaw_audio = pcm16le_to_mulaw(pcm)
                 except Exception:
+                    if self.audio_transport == "externalmedia":
+                        logger.warning("RTP fallback conversion failed", call_id=call_id, exc_info=True)
+                        return
                     logger.warning("Fallback conversion failed; passing raw bytes to file playback",
                                    call_id=call_id,
                                    stream_id=stream_id,

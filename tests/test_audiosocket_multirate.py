@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 import asyncio
 import struct
 import uuid
@@ -428,7 +433,7 @@ async def test_pipeline_talk_detect_prefers_per_profile_threshold():
     engine.ari_client = SimpleNamespace(set_channel_var=AsyncMock(return_value=True))
     engine._save_session = AsyncMock()
     engine._pipeline_forced = {"call-wideband": True}
-    session = SimpleNamespace(
+    session = CallSession(
         call_id="call-wideband",
         caller_channel_id="channel-wideband",
         vad_state={},

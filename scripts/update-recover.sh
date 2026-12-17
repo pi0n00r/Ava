@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 # Recover AAVA installations when the Admin UI update planner cannot run.
 #
 # This script intentionally wraps the supported `agent update` path. It repairs
@@ -41,11 +46,11 @@ usage() {
 Usage:
   sudo bash scripts/update-recover.sh [options]
 
-For a stuck upgrade, use a verified maintained v7.8.5 release tag
+For a stuck upgrade, use a verified maintained v7.8.6 release tag
 from the upgrade guide. Choose 7.7.6 for the first hop or 8.x for the major hop.
 Do not use the v7.7.5 script or substitute main. If no corrected tag is
-available, stop and get upgrade help. Run this only after v7.8.5 is published:
-  AAVA_RECOVERY_REF=v7.8.5
+available, stop and get upgrade help. Run this only after v7.8.6 is published:
+  AAVA_RECOVERY_REF=v7.8.6
   AAVA_RECOVERY_STATUS=0
   AAVA_RECOVERY_SCRIPT="$(mktemp)" &&
     curl -fsSL "https://raw.githubusercontent.com/pi0n00r/Ava/${AAVA_RECOVERY_REF}/scripts/update-recover.sh" -o "${AAVA_RECOVERY_SCRIPT}" &&

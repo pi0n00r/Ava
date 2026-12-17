@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 """
 Microsoft Azure Speech Service component adapters for configurable pipelines.
 
@@ -1122,6 +1127,11 @@ class AzureTTSAdapter(TTSComponent):
             return
         factory = self._session_factory or aiohttp.ClientSession
         self._session = factory()
+
+    def effective_output_format(self, options: Dict[str, Any]) -> Dict[str, Any]:
+        """Report the same flat target fields used by Azure synthesis."""
+        merged = self._compose_options(options)
+        return {"encoding": merged["target_encoding"], "sample_rate": merged["target_sample_rate_hz"]}
 
     def _compose_options(self, runtime_options: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         runtime_options = runtime_options or {}

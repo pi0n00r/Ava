@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 """
 Security-critical configuration injection.
 
@@ -14,6 +19,7 @@ SECURITY POLICY:
 """
 
 import os
+from src.utils.provider_catalog import provider_default
 from typing import Any, Dict
 from urllib.parse import urlparse
 
@@ -129,7 +135,7 @@ def inject_llm_config(config_data: Dict[str, Any]) -> None:
         prompt_val = os.getenv("AI_ROLE", "You are a helpful assistant.")
     
     # Resolve model
-    model_val = llm_yaml.get('model') or "gpt-4o"
+    model_val = llm_yaml.get('model') or provider_default('openai', 'chat_model')
     
     # SECURITY: API keys ONLY from environment variables, never YAML
     api_key_val = os.getenv("OPENAI_API_KEY")

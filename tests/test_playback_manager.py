@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 """
 Unit tests for PlaybackManager.
 
@@ -24,6 +29,8 @@ class TestPlaybackManager:
     def mock_ari_client(self):
         """Create a mock ARI client."""
         mock_client = MagicMock()
+        mock_client.engine = None
+        mock_client.stop_playback = AsyncMock(return_value=True)
         mock_client.play_audio_via_bridge = AsyncMock(return_value=True)
         mock_client.play_media_on_bridge_with_id = AsyncMock(return_value=True)
         return mock_client
@@ -243,3 +250,89 @@ class TestPlaybackManager:
             
             mock_exists.assert_called_once_with("/tmp/test.ulaw")
             mock_remove.assert_called_once_with("/tmp/test.ulaw")
+
+
+@pytest.mark.asyncio
+async def test_failed_channel_playback_removes_only_owned_file(tmp_path):
+    store = SessionStore()
+    await store.upsert_call(CallSession(call_id="gone", caller_channel_id="gone"))
+    ari = MagicMock()
+    ari.engine = None
+    ari.play_media_on_channel_with_id = AsyncMock(return_value=False)
+    ari.stop_playback = AsyncMock(return_value=True)
+    manager = PlaybackManager(store, ari, str(tmp_path))
+    other = tmp_path / "other.ulaw"
+    other.write_bytes(b"original")
+    assert await manager.play_audio("gone", b"audio", "pipeline-tts", playback_id="pipeline-owned") is None
+    ari.play_media_on_channel_with_id.assert_awaited_once()
+    ari.stop_playback.assert_awaited_once_with("pipeline-owned")
+    assert await store.get_playback("pipeline-owned") is None
+    assert list(tmp_path.iterdir()) == [other]
+
+
+@pytest.mark.asyncio
+async def test_finish_wins_race_against_late_stop_confirmation(tmp_path):
+    store = SessionStore()
+    await store.upsert_call(CallSession(call_id="race", caller_channel_id="race"))
+    ari = MagicMock()
+    ari.engine = None
+    manager = PlaybackManager(store, ari, str(tmp_path))
+    coordinator = AsyncMock()
+    manager.conversation_coordinator = coordinator
+    ari.play_media_on_channel_with_id = AsyncMock(return_value=False)
+
+    async def finish_first(pid):
+        assert await manager.on_playback_finished(pid)
+        return True
+
+    ari.stop_playback = finish_first
+    assert await manager.play_audio("race", b"audio", "pipeline-tts") is None
+    coordinator.on_tts_end.assert_awaited_once()
+    coordinator.cancel_tts.assert_not_called()
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_playback_finish_during_last_stop_failure_prevents_call_cleanup(monkeypatch, tmp_path):
+    import src.core.playback_manager as playback_module
+    from types import SimpleNamespace
+
+    store = SessionStore()
+    session = CallSession(call_id="late-finish", caller_channel_id="late-finish")
+    await store.upsert_call(session)
+    path = tmp_path / "late.ulaw"
+    path.write_bytes(b"audio")
+    playback_id = "late-playback"
+    await store.add_playback(PlaybackRef(
+        playback_id, session.call_id, session.caller_channel_id,
+        None, "sound:late", str(path),
+    ))
+    await store.set_gating_token(session.call_id, playback_id)
+    tasks = []
+    cleanup = AsyncMock()
+    engine = SimpleNamespace(
+        _cleanup_call=cleanup,
+        _fire_and_forget_for_call=lambda _call_id, coro, **_kw: tasks.append(asyncio.create_task(coro)),
+    )
+    ari = MagicMock(engine=engine)
+    manager = PlaybackManager(store, ari, str(tmp_path))
+    monkeypatch.setattr(playback_module, "_CANCEL_RETRY_DELAY", 0.001)
+    monkeypatch.setattr(playback_module, "_CANCEL_STOP_ATTEMPTS", 2)
+    attempts = 0
+
+    async def stop_then_finish(_playback_id):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 2:
+            assert await manager.on_playback_finished(playback_id)
+        return False
+
+    ari.stop_playback = stop_then_finish
+    await manager.retain_cancelled_playback(session.call_id, playback_id)
+    await asyncio.wait_for(asyncio.gather(*tasks), 1)
+    assert attempts == 2
+    cleanup.assert_not_awaited()
+    assert await store.get_by_call_id(session.call_id) is session
+    assert not session.cleanup_in_progress
+    assert await store.get_playback(playback_id) is None
+    assert not path.exists()

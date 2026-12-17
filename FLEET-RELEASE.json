@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "project": "Ava",
-  "release": "7.8.5",
-  "sourceCommit": "ee6bfdf7853dd492a145caf7d313fec17214cb45",
-  "sourceTree": "696c5f29a17ede538582324544af1f906a4f81e4",
+  "release": "7.8.6",
+  "sourceCommit": "1067ace37f9fb3e1b722670d7c98d20ac1f6a9bc",
+  "sourceTree": "11e0598ff77799ca83bc85876902ed00d170f7c9",
   "reconstructionBoundaryCommit": "ac59ca088cacd76d71291bf9bec6827c104f913f",
   "upstreamBaseCommit": "64df6909c865da3c067d4bc639b40241852339b5",
   "provenanceBridgeCommit": "4546da569ff13e07976a0cb34c1953a1b71a89dc",
@@ -28,9 +28,10 @@
   "sourceIdentityScope": "last code-bearing commit before release metadata",
   "reviewCorrectionCommits": [
     "6cdcc07d00b75dd36e6ad5ac06f5605038256cce",
-    "c0862007919a299bf758ea32f7547339bf7f82cc"
+    "c0862007919a299bf758ea32f7547339bf7f82cc",
+    "1067ace37f9fb3e1b722670d7c98d20ac1f6a9bc"
   ],
-  "status": "memo_readback_speech_lead_source_validated_caller_acceptance_pending",
+  "status": "source_fixes_selected_no_deployment_claim",
   "withdrawnFleetFixes": [
     {
       "commit": "6ffb1218c532a62e385b23c419e6841ac9881fa1",
@@ -71,7 +72,11 @@
   ],
   "excludedScopes": [
     "new 8.x readiness and features",
-    "unselected upstream v7.7.7 release and readiness changes"
+    "unselected upstream v7.7.7 release and readiness changes",
+    "new CAMB and Gnani providers",
+    "new local-hybrid provider",
+    "unadapted 8.x call-ownership and upgrade changes",
+    "Local AI dependency refresh pending a rebuilt CUDA dependency base"
   ],
   "baseMaintenanceRelease": "7.7.6.1",
   "baseMaintenanceCommit": "26c6b9c8d1382be3ed5382c89c9617a396ada11e",
@@ -134,6 +139,111 @@
         "Reject the blanket unknown-capacity exception for every later 7.7 release; preserve forward-only checks and four-component errata support.",
         "Exclude new Prepare-for-8 documentation and topology-specific automatic expansion guidance."
       ]
+    },
+    {
+      "upstreamCommit": "f1413c55a5ccd297b1333224dee31f56c895978e",
+      "appliedCommit": "a8c783910002edefe531f610a8f9ee13078200e4",
+      "scope": [
+        "Bound non-object in-call HTTP results."
+      ]
+    },
+    {
+      "upstreamCommit": "54cf93b9ae578134811c1185efaa900830fe59c0",
+      "appliedCommit": "37a87e626fb60307942d6de256a99e64d2e5e730",
+      "scope": [
+        "Correct saved Vertex Gemini Live retirement guidance."
+      ]
+    },
+    {
+      "upstreamCommit": "cf441b6eb5e724e78183da7c895920592d2a2e69",
+      "appliedCommit": "d1528c68985cf0e6240594610ec684db01bded4b",
+      "scope": [
+        "Replace Admin python-jose with PyJWT."
+      ]
+    },
+    {
+      "upstreamCommit": "c9ecf0490f9988b5d216bb92cd6102da0f1239d7",
+      "appliedCommit": "7d3601112ee9894a31db72d721da3a50ae9655f8",
+      "scope": [
+        "Guard late Grok hangup; count Local Full turns."
+      ]
+    },
+    {
+      "upstreamCommit": "fa462676c01a18764882fd7028c77890f7b7d692",
+      "appliedCommit": "87c4c2613d831c5bace48dceb39bf920ad4ca1f4",
+      "scope": [
+        "Correct ringback and pipeline playback."
+      ]
+    },
+    {
+      "upstreamCommit": "b2bbe2f695068abaa817ad4521d5a3ae70976fbc",
+      "appliedCommit": "ae0281837278cc7afd89c77e9337fa027182421b",
+      "scope": [
+        "Update DOMPurify override."
+      ]
+    },
+    {
+      "upstreamCommit": "4002a1d41341686b74db0c34a6ca9ccadb5e2eba",
+      "appliedCommit": "65954fe6d55f1919433b85bb042af23593434a93",
+      "scope": [
+        "Update existing Gemini 4 Live fast mode."
+      ]
+    },
+    {
+      "upstreamCommit": "701136f5e08b292f16c58dd58a2ff88696bd9e85",
+      "appliedCommit": "65954fe6d55f1919433b85bb042af23593434a93",
+      "scope": [
+        "Update existing Gemini Live and Deepgram catalogs/runtime."
+      ]
+    },
+    {
+      "upstreamCommit": "e2b4afe28fac714547619ec8d1ec05b9c92ba81c",
+      "appliedCommit": "ad1b13c3d99a93bc07f89ba11a921797e6b9a94e",
+      "scope": [
+        "Guard OpenAI Realtime rejection and RTP audio conversion."
+      ]
+    },
+    {
+      "upstreamCommit": "98fdbe18fca8ddd442ef0c1ebfab99cadc637d98",
+      "appliedCommit": "632ec6565e4778f82bf302dd2fe602fdde995b2f",
+      "scope": [
+        "Raise runtime security floors and Docker plugin versions."
+      ]
+    },
+    {
+      "upstreamCommit": "416a45f9ba0f9f61594c8615d893a1e894aea84d",
+      "appliedCommit": "4395266f7f410e2b2104a8e3ac918aef2b9358ab",
+      "scope": [
+        "Update existing OpenAI summary and setup defaults."
+      ]
+    },
+    {
+      "upstreamCommit": "02a6cc4d757a89198fcaa96c20ae34c9dbefe224",
+      "appliedCommit": "01c9466218a8fc50bcd375743ec3706cc9193ee9",
+      "scope": [
+        "Adapt Ollama result handling; full continuation engine is not selected."
+      ]
+    },
+    {
+      "upstreamCommit": "3d40da9dcf433dbbb7d4ee99cbfd63fecb3e2bd7",
+      "appliedCommit": "c9d66b26b7026fa49388c4771f0bd3400f772887",
+      "scope": [
+        "Filter streamed hidden markup; full retry lifecycle is not selected."
+      ]
+    },
+    {
+      "upstreamCommit": "376a7aff6e5a080643a03692de8e96a3e915268a",
+      "appliedCommit": "23eb536449a911957b3d5788c2f83e665ed6378d",
+      "scope": [
+        "Raise existing Google, Microsoft and Azure client floors."
+      ]
+    },
+    {
+      "upstreamCommit": "f28008732b6eb40bc4b9e5fa9735a7e313a0ec1a",
+      "appliedCommit": "4e9ac80d3f5b70c862587919b6a08b3538c1086d",
+      "scope": [
+        "Bind one 16 kHz streaming resampler to current call; full upstream state rewrite is pending."
+      ]
     }
   ],
   "recodeBaseCommit": "1afc3629b700437dc253eeb4a7609ec4bb440056",
@@ -170,5 +280,7 @@
     "readbackSourceCommit": "5d316c324cc083f3607338dc7eb54b6094ddf6bd",
     "leadTimeSourcePullRequest": "https://github.com/pi0n00r/Ava/pull/14",
     "leadTimeSourceCommit": "ee6bfdf7853dd492a145caf7d313fec17214cb45"
-  }
+  },
+  "upstreamFixesReviewedThrough": "701136f5e08b292f16c58dd58a2ff88696bd9e85",
+  "upstreamFixesPolicy": "Select compatible 7.x corrections to existing providers; this release excludes new providers and the 8.x migration."
 }

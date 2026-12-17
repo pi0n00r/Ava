@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.8.6] - 2026-12-17
+
+### Fixed
+
+- Preserve call and playback ownership through late Grok events, hybrid ringback, pipeline file playback, and per-call audio conversion.
+- Bound in-call HTTP tool results, retain Ollama tool outcomes, and keep hidden model markup out of streamed speech.
+- Handle OpenAI Realtime model rejection and RTP conversion without silently switching an explicit endpoint.
+- Update the existing Google Gemini, Deepgram, OpenAI, Microsoft, and Azure integrations and their supported dependency floors.
+- Replace Admin's legacy JWT dependency and update patched frontend and container build dependencies.
+
+No new provider or 8.x migration is included. The reviewed upstream range and remaining 7.x adaptations are recorded in [upstream fix tracking](docs/UPSTREAM_FIX_TRACKING.md).
+
+
 ## [7.8.5] - 2026-12-09
 
 ### Changed

@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 """
 In-Call HTTP Lookup Tool - AI-invoked HTTP requests during conversation.
 
@@ -950,7 +955,7 @@ class InCallHTTPTool(Tool):
                         extra={
                             "status": response.status,
                             "call_id": context.call_id,
-                            "output_keys": list(result.get("data", {}).keys()),
+                            "output_keys": list(result["data"]) if isinstance(result["data"], dict) else [],
                         }
                     )
                     
