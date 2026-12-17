@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 """
 Runtime tool guidance helpers.
 
@@ -407,3 +412,9 @@ def build_in_call_tool_runtime_guidance(config: Dict[str, Any], allowed_tools: I
             )
 
     return "\n\n".join(section for section in sections if str(section or "").strip())
+
+VOICE_HANGUP_GUIDANCE = (
+    "When the caller explicitly asks to disconnect, call hangup_call once with "
+    "next_step=hangup and farewell_message before speaking any goodbye. "
+    "Wait for the tool result before giving the farewell. Do not call twice."
+)
