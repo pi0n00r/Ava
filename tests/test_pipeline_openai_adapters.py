@@ -802,3 +802,28 @@ async def test_openai_llm_stream_remembers_an_index_first_seen_on_a_known_id(int
     if interleave_other_call:
         expected.append(("call_b", "hangup_call", {}))
     assert [(c["id"], c["name"], c["parameters"]) for c in calls] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host,day,models", [
+    ("api.openai.com", 5, ["gpt-4o-mini-tts", "tts-1"]),
+    ("api.openai.com", 6, ["gpt-4o-mini-tts"]),
+    ("speech.example.invalid", 6, ["gpt-4o-mini-tts", "tts-1"]),
+])
+async def test_speech_retry_respects_native_retirement(monkeypatch, host, day, models):
+    from datetime import datetime, timezone
+    from src.pipelines import openai as pipeline
+
+    clock = MagicMock()
+    clock.now.return_value = datetime(2027, 1, day, tzinfo=timezone.utc)
+    monkeypatch.setattr(pipeline, "datetime", clock)
+    url = f"https://{host}/v1/audio/speech"
+    session = _FakeSession(b"invalid model", 400)
+    config = _build_app_config()
+    provider = OpenAIProviderConfig(**{**config.providers["openai"], "tts_base_url": url})
+    adapter = OpenAITTSAdapter("openai_tts", config, provider, {}, session_factory=lambda: session)
+    await adapter.start()
+    await adapter.open_call("test", {})
+    with pytest.raises(RuntimeError, match="OpenAI TTS request failed"):
+        _ = [chunk async for chunk in adapter.synthesize("test", "Hello", {})]
+    assert [(r["url"], r["json"]["model"]) for r in session.requests] == [(url, m) for m in models]
