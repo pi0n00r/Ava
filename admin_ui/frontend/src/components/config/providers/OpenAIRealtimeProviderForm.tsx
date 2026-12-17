@@ -1,3 +1,9 @@
+/* AI-NOTICE:Schema-Version=0.1
+ * AI-NOTICE:License=AGPL-3.0-or-later
+ * AI-NOTICE:Project=Ava
+ * AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+ */
+
 import ProviderCatalogNotice from './ProviderCatalogNotice';
 import { modelOptions, modelIds, providerDefault, providerVoices } from '../../../config/providerCatalog';
 import ConnectionRecoveryFields from './ConnectionRecoveryFields';
@@ -274,6 +280,16 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                             )}
                         </select>
                             <ProviderCatalogNotice provider="openai_realtime" model={config.model ?? providerDefault('openai_realtime', 'model')} />
+                        <label className="flex items-start gap-2 text-sm" htmlFor="openai-realtime-mini-fallback">
+                            <input
+                                id="openai-realtime-mini-fallback"
+                                aria-label="Allow mini fallback"
+                                type="checkbox"
+                                checked={config.allow_mini_fallback === true}
+                                onChange={event => handleChange('allow_mini_fallback', event.target.checked)}
+                            />
+                            <span>Allow same-project mini fallback when OpenAI GA rejects the selected Realtime model at call setup. Custom endpoints keep the selected model.</span>
+                        </label>
                     </div>
 
                     <div className="space-y-2">

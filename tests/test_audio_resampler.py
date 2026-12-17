@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 import audioop
 import struct
 
@@ -287,3 +292,14 @@ def test_resample_mono_explicit_args_still_works():
     pcm_8k = b"\x00\x01" * 160
     out, _ = resample_audio(pcm_8k, 8000, 16000, sample_width=2, channels=1)
     assert len(out) == 640
+
+
+@pytest.mark.parametrize("factor", [2, 3, 6])
+def test_integer_linear_downsampling_keeps_phase_through_short_chunks(factor):
+    samples = np.arange(960, dtype=np.int16)
+    state = None
+    chunks = []
+    for part in np.split(samples, [1, 2, 5, 72, 113, 340, 599]):
+        data, state = resample_audio(part.tobytes(), 8000 * factor, 8000, state=state)
+        chunks.append(data)
+    assert b"".join(chunks) == samples[::factor].tobytes()
