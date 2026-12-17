@@ -1,3 +1,8 @@
+// AI-NOTICE:Schema-Version=0.1
+// AI-NOTICE:License=AGPL-3.0-or-later
+// AI-NOTICE:Project=Ava
+// AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 package health
 
 import (
@@ -24,7 +29,7 @@ func docsURL(pathOrURL string) string {
 	}
 	base := os.Getenv("AAVA_DOCS_BASE_URL")
 	if base == "" {
-		base = "https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/"
+		base = "https://github.com/pi0n00r/Ava/blob/main/"
 	}
 	return strings.TrimRight(base, "/") + "/" + strings.TrimLeft(pathOrURL, "/")
 }
@@ -210,4 +215,3 @@ func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
 }
-
