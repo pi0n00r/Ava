@@ -127,6 +127,12 @@ def test_published_gpu_image_includes_kokoro_and_verifies_cuda_package() -> None
     assert "file: local_ai_server/Dockerfile.gpu" in workflow
     assert "file: local_ai_server/Dockerfile.gpu.overlay" in workflow
     assert "gpu-base-sha-" in workflow
+    base_job = workflow.split("  publish-local-ai-gpu-base:", 1)[1].split(
+        "  publish-local-ai-gpu:", 1
+    )[0]
+    assert "INCLUDE_KOKORO=true" in base_job
+    assert "INCLUDE_FASTER_WHISPER=true" in base_job
+    assert "INCLUDE_LLAMA=false" in base_job
     assert "INCLUDE_KOKORO=false" not in workflow
 
     overlay = (LOCAL_AI_ROOT / "Dockerfile.gpu.overlay").read_text(encoding="utf-8")
