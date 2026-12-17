@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 """Exercise the CPU Dockerfile's actual apt RUN commands with a stale base package."""
 
 import re
@@ -46,7 +51,7 @@ esac
         "dpkg-query": """
 case "$3" in
     libzstd1) read -r version < installed; printf '%s' "$version"; exit "$QUERY_STATUS" ;;
-    libc6|libc-bin) echo '2.41-12+deb13u5' ;;
+    libc6|libc-bin) echo '2.41-12+deb13u6' ;;
     zlib1g) echo '1:1.3.dfsg+really1.3.1-1+deb13u1' ;;
     *) exit 1 ;;
 esac
