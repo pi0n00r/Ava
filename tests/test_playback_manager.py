@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 """
 Unit tests for PlaybackManager.
 
@@ -24,6 +29,8 @@ class TestPlaybackManager:
     def mock_ari_client(self):
         """Create a mock ARI client."""
         mock_client = MagicMock()
+        mock_client.engine = None
+        mock_client.stop_playback = AsyncMock(return_value=True)
         mock_client.play_audio_via_bridge = AsyncMock(return_value=True)
         mock_client.play_media_on_bridge_with_id = AsyncMock(return_value=True)
         return mock_client
@@ -243,3 +250,43 @@ class TestPlaybackManager:
             
             mock_exists.assert_called_once_with("/tmp/test.ulaw")
             mock_remove.assert_called_once_with("/tmp/test.ulaw")
+
+
+@pytest.mark.asyncio
+async def test_failed_channel_playback_removes_only_owned_file(tmp_path):
+    store = SessionStore()
+    await store.upsert_call(CallSession(call_id="gone", caller_channel_id="gone"))
+    ari = MagicMock()
+    ari.engine = None
+    ari.play_media_on_channel_with_id = AsyncMock(return_value=False)
+    ari.stop_playback = AsyncMock(return_value=True)
+    manager = PlaybackManager(store, ari, str(tmp_path))
+    other = tmp_path / "other.ulaw"
+    other.write_bytes(b"original")
+    assert await manager.play_audio("gone", b"audio", "pipeline-tts", playback_id="pipeline-owned") is None
+    ari.play_media_on_channel_with_id.assert_awaited_once()
+    ari.stop_playback.assert_awaited_once_with("pipeline-owned")
+    assert await store.get_playback("pipeline-owned") is None
+    assert list(tmp_path.iterdir()) == [other]
+
+
+@pytest.mark.asyncio
+async def test_finish_wins_race_against_late_stop_confirmation(tmp_path):
+    store = SessionStore()
+    await store.upsert_call(CallSession(call_id="race", caller_channel_id="race"))
+    ari = MagicMock()
+    ari.engine = None
+    manager = PlaybackManager(store, ari, str(tmp_path))
+    coordinator = AsyncMock()
+    manager.conversation_coordinator = coordinator
+    ari.play_media_on_channel_with_id = AsyncMock(return_value=False)
+
+    async def finish_first(pid):
+        assert await manager.on_playback_finished(pid)
+        return True
+
+    ari.stop_playback = finish_first
+    assert await manager.play_audio("race", b"audio", "pipeline-tts") is None
+    coordinator.on_tts_end.assert_awaited_once()
+    coordinator.cancel_tts.assert_not_called()
+    assert not list(tmp_path.iterdir())
