@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "project": "Ava",
   "release": "7.8.6",
-  "sourceCommit": "e51f8e842417e9d5be070b1fe4196506dde07fe7",
-  "sourceTree": "7101a6553885de6a4b1c3cd03754af901e535b9d",
+  "sourceCommit": "db83565bfa9aabf22f5946926e2607d285d35b22",
+  "sourceTree": "78102d749ce11abfbd836153e5f025b542bd92e4",
   "reconstructionBoundaryCommit": "ac59ca088cacd76d71291bf9bec6827c104f913f",
   "upstreamBaseCommit": "64df6909c865da3c067d4bc639b40241852339b5",
   "provenanceBridgeCommit": "4546da569ff13e07976a0cb34c1953a1b71a89dc",
@@ -74,7 +74,8 @@
     "unselected upstream v7.7.7 release and readiness changes",
     "new CAMB and Gnani providers",
     "new local-hybrid provider",
-    "unadapted 8.x call-ownership and upgrade changes"
+    "unadapted 8.x call-ownership and upgrade changes",
+    "Local AI dependency refresh pending a rebuilt CUDA dependency base"
   ],
   "baseMaintenanceRelease": "7.7.6.1",
   "baseMaintenanceCommit": "26c6b9c8d1382be3ed5382c89c9617a396ada11e",
@@ -192,13 +193,6 @@
       "appliedCommit": "65954fe6d55f1919433b85bb042af23593434a93",
       "scope": [
         "Update existing Gemini Live and Deepgram catalogs/runtime."
-      ]
-    },
-    {
-      "upstreamCommit": "4cfb124a3827293a00412d1349e3c98a4fcd2251",
-      "appliedCommit": "38ca89471aa6dcd439272c0899d60d5418949455",
-      "scope": [
-        "Update Local AI inference and speech dependencies."
       ]
     },
     {
