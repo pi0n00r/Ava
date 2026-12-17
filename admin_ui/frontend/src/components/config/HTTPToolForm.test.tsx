@@ -1,3 +1,8 @@
+// AI-NOTICE:Schema-Version=0.1
+// AI-NOTICE:License=AGPL-3.0-or-later
+// AI-NOTICE:Project=Ava
+// AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -246,7 +251,7 @@ describe('HTTPToolForm editor colors', () => {
                     key: '',
                     label: 'OpenAI (legacy default)',
                     type: 'openai',
-                    model: 'gpt-4o-mini',
+                    model: 'gpt-6-luna',
                     enabled: true,
                     credential_required: true,
                     credential_configured: true,
@@ -276,13 +281,13 @@ describe('HTTPToolForm editor colors', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Edit legacy_hook' }));
         await waitFor(() =>
             expect(screen.getByLabelText('Summary Provider')).toHaveTextContent(
-                'OpenAI (legacy default) — gpt-4o-mini — ready'
+                'OpenAI (legacy default) — gpt-6-luna — ready'
             )
         );
         expect(screen.getByRole('status')).toHaveTextContent(
             'API key configured — provider is ready'
         );
-        expect(screen.getByRole('status')).toHaveTextContent('OPENAI_API_KEY');
+        expect(screen.getByRole('status')).toHaveTextContent('OPENAI_API_KEY and gpt-6-luna');
 
         fireEvent.change(screen.getByLabelText('Summary Prompt'), {
             target: { value: 'Create a {max_words}-word CRM summary.' },
