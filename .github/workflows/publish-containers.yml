@@ -232,6 +232,18 @@ jobs:
           platforms: linux/amd64
           provenance: mode=max
           sbom: true
+          build-args: |
+            INCLUDE_VOSK=false
+            INCLUDE_SHERPA=false
+            INCLUDE_FASTER_WHISPER=true
+            INCLUDE_WHISPER_CPP=false
+            INCLUDE_TONE=false
+            INCLUDE_PIPER=false
+            INCLUDE_KOKORO=true
+            INCLUDE_MELOTTS=false
+            INCLUDE_SILERO=false
+            INCLUDE_LLAMA=false
+            INCLUDE_KROKO_EMBEDDED=false
 
   publish-local-ai-gpu:
     if: github.event_name == 'workflow_dispatch' && inputs.gpu_only
