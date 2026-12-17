@@ -7,11 +7,11 @@
 # Dependency changes must be rebuilt with Dockerfile.gpu and promoted here as a
 # new digest. Source-only releases inherit the already-qualified CUDA/Python
 # environment so hosts do not download a second multi-gigabyte dependency layer.
-FROM ghcr.io/pi0n00r/ava-local-ai-gpu@sha256:3a810bf27eae1c645507332a88b5ee495b4b33e7944bede61317ab58322e1a8d
+FROM ghcr.io/pi0n00r/ava-local-ai-gpu@sha256:8797971d7aab6cd736617d9f11159611cffae5d01adee9951d1c57ef24c667a8
 
 LABEL org.opencontainers.image.base.name="ghcr.io/pi0n00r/ava-local-ai-gpu" \
-      org.opencontainers.image.base.digest="sha256:3a810bf27eae1c645507332a88b5ee495b4b33e7944bede61317ab58322e1a8d" \
-      io.pi0n00r.ava.gpu-base-revision="7599772e013c9592ccf186e197dad771c6d7685d"
+      org.opencontainers.image.base.digest="sha256:8797971d7aab6cd736617d9f11159611cffae5d01adee9951d1c57ef24c667a8" \
+      io.pi0n00r.ava.gpu-base-revision="a63779f401e64fcfd4e4b1366992057345d0181f"
 
 WORKDIR /app
 USER appuser
