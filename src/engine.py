@@ -21790,6 +21790,20 @@ class Engine:
                     response_text = ""
                     tool_calls = []
                     _streaming_handled = False  # Set True when streaming overlap played audio + recorded history
+                    _stream_retry = False
+                    from src.tools.parser import StreamingMarkupFilter, StreamingSentenceBuffer, extract_text_without_tools
+                    from src.tools.registry import ToolRegistry
+                    spoken_tool_names = {str(n) for n in ((llm_options or {}).get("tools") or [])}
+                    spoken_tool_names |= {alias for alias, canonical in ToolRegistry.TOOL_ALIASES.items()
+                                          if canonical in spoken_tool_names}
+
+                    def clean_stream_reply(text: str) -> str:
+                        markup = StreamingMarkupFilter()
+                        return extract_text_without_tools(
+                            markup.feed(text) + markup.flush(),
+                            strict_bare=True, tool_names=spoken_tool_names,
+                        ).strip()
+
                     turn_start_time = time.time()  # Track turn latency for call history
                     
                     pipeline_label = getattr(session, 'pipeline_name', None) or 'none'
@@ -21962,9 +21976,10 @@ class Engine:
                             policy_source=_overlap_source,
                             tools_configured=bool((llm_options or {}).get("tools")),
                         )
-                        _SENTENCE_RE = re.compile(r"[.!?]\s+")
-                        sentence_buffer = ""
-                        full_response_text = ""
+                        sentences = StreamingSentenceBuffer()
+                        markup_filter = StreamingMarkupFilter()
+                        spoken_text = ""
+                        full_response_text = ""  # retained only for interrupted delivery audit
                         first_tts_ts: Optional[float] = None
 
                         stream_q: asyncio.Queue = asyncio.Queue(maxsize=256)
@@ -22094,25 +22109,33 @@ class Engine:
                                     call_id, session, stage="stream-token"
                                 ):
                                     raise _PipelinePlaybackInterrupted(call_id)
-                                sentence_buffer += token
-                                full_response_text += token
-
-                                match = _SENTENCE_RE.search(sentence_buffer)
-                                if match:
-                                    split_pos = match.end()
-                                    to_speak = sentence_buffer[:split_pos].strip()
-                                    sentence_buffer = sentence_buffer[split_pos:]
-
+                                full_response_text += token or ""
+                                for sentence in sentences.feed(markup_filter.feed(token or "")):
+                                    to_speak = extract_text_without_tools(
+                                        sentence, strict_bare=True, tool_names=spoken_tool_names,
+                                    ).strip()
                                     if to_speak:
+                                        spoken_text += to_speak + " "
                                         await _speak(to_speak)
 
-                            # Flush remaining sentence buffer
+                            # Flush remaining safe speech
                             if not self._pipeline_output_allowed(
                                 call_id, session, stage="stream-remainder"
                             ):
                                 raise _PipelinePlaybackInterrupted(call_id)
-                            remainder = sentence_buffer.strip()
+                            trailing = markup_filter.flush()
+                            for sentence in sentences.feed(trailing):
+                                to_speak = extract_text_without_tools(
+                                    sentence, strict_bare=True, tool_names=spoken_tool_names,
+                                ).strip()
+                                if to_speak:
+                                    spoken_text += to_speak + " "
+                                    await _speak(to_speak)
+                            remainder = extract_text_without_tools(
+                                sentences.flush(), strict_bare=True, tool_names=spoken_tool_names,
+                            ).strip()
                             if remainder:
+                                spoken_text += remainder
                                 await _speak(remainder)
 
                             if tts_stream_task is not None:
@@ -22180,6 +22203,7 @@ class Engine:
                             if stream_id is not None:
                                 return
                             full_response_text = ""
+                            spoken_text = ""
                         finally:
                             if tts_stream_task is not None:
                                 if not tts_stream_task.done():
@@ -22209,8 +22233,8 @@ class Engine:
                             if close_cancelled is not None:
                                 raise close_cancelled
 
-                        if full_response_text.strip():
-                            response_text = full_response_text.strip()
+                        if spoken_text.strip():
+                            response_text = spoken_text.strip()
                             _streaming_handled = True
                             conversation_history.append(_ts_msg("user", transcript_text))
                             conversation_history.append(_ts_msg("assistant", response_text))
@@ -22320,7 +22344,8 @@ class Engine:
 
                             # Fall through to tool execution below if tool calls were found
                         else:
-                            # Streaming produced no text — likely a tool-call-only response.
+                            # Streaming produced no speakable text; keep hidden markup out of the retry.
+                            _stream_retry = True
                             _pending_tools = getattr(pipeline.llm_adapter, "_pending_tool_calls_by_call", {}).get(call_id) or []
                             if _pending_tools:
                                 tool_calls = list(_pending_tools)
@@ -22366,6 +22391,8 @@ class Engine:
                         else:
                             response_text = (str(llm_result) or "").strip()
                             tool_calls = []
+                        if _stream_retry and response_text:
+                            response_text = clean_stream_reply(response_text)
 
                         if response_text and not tool_calls and isinstance(llm_result, LLMResponse):
                             recovery = await self._pipeline_transfer_recovery(
