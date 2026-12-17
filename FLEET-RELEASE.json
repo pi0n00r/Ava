@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "project": "Ava",
   "release": "7.8.6",
-  "sourceCommit": "db83565bfa9aabf22f5946926e2607d285d35b22",
-  "sourceTree": "78102d749ce11abfbd836153e5f025b542bd92e4",
+  "sourceCommit": "1067ace37f9fb3e1b722670d7c98d20ac1f6a9bc",
+  "sourceTree": "11e0598ff77799ca83bc85876902ed00d170f7c9",
   "reconstructionBoundaryCommit": "ac59ca088cacd76d71291bf9bec6827c104f913f",
   "upstreamBaseCommit": "64df6909c865da3c067d4bc639b40241852339b5",
   "provenanceBridgeCommit": "4546da569ff13e07976a0cb34c1953a1b71a89dc",
@@ -28,7 +28,8 @@
   "sourceIdentityScope": "last code-bearing commit before release metadata",
   "reviewCorrectionCommits": [
     "6cdcc07d00b75dd36e6ad5ac06f5605038256cce",
-    "c0862007919a299bf758ea32f7547339bf7f82cc"
+    "c0862007919a299bf758ea32f7547339bf7f82cc",
+    "1067ace37f9fb3e1b722670d7c98d20ac1f6a9bc"
   ],
   "status": "source_fixes_selected_no_deployment_claim",
   "withdrawnFleetFixes": [
