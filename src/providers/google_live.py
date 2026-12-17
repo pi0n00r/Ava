@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 """
 Google Gemini Live API provider implementation.
 
@@ -1321,7 +1326,7 @@ class GoogleLiveProvider(AIProviderInterface):
             if send_guard is not None and not await send_guard():
                 return False
             try:
-                await self.websocket.send(json.dumps(message))
+                await self.websocket.send(json.dumps(message, ensure_ascii=False))
                 self._ws_unavailable_logged = False
                 return True
             except Exception as e:
@@ -1372,6 +1377,8 @@ class GoogleLiveProvider(AIProviderInterface):
                 ),
             }
         keep_keys = ("status", "message", "will_hangup", "transferred", "transfer_mode", "extension", "destination")
+        if isinstance(result, dict) and result.get("http_tool") and result.get("phase") == "in_call":
+            keep_keys += ("data",)
         payload = sanitize_tool_result_for_json_string(
             result,
             max_bytes=self._tool_response_max_bytes,

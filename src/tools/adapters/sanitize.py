@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 from __future__ import annotations
 
 import json
@@ -15,6 +20,8 @@ INTERNAL_NOTIFICATION_INSTRUCTIONS = (
 def prepare_pipeline_tool_result(tool_name, result, options):
     """Return neutral notification context without changing ordinary tool speech."""
     if not result.get("internal_notification"):
+        if result.get("http_tool") and result.get("phase") == "in_call" and "data" in result:
+            return json.dumps(sanitize_tool_result_for_json_string(result), ensure_ascii=False), {}, options
         return result.get("message", f"Tool {tool_name} executed successfully."), {}, options
     status = result.get("status")
     if status not in ("success", "ok", "failed", "error", "timeout", "cancelled", "skipped"):
