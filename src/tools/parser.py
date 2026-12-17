@@ -590,7 +590,7 @@ def validate_tool_call(tool_call: Dict[str, Any], available_tools: List[str]) ->
 # Markup a model can leak into streamed text; each block is dropped from speech with everything inside it.
 _STREAM_BLOCKS = (("<tool_call>", "</tool_call>"), ("<think>", "</think>"))
 _STREAM_TAGS = tuple(tag for pair in _STREAM_BLOCKS for tag in pair)
-_SCAN_START = (0, 0, False, False, None)  # position, depth, in string, after backslash, end of last value
+_SCAN_START = (0, 0, False, False, None, False, False)  # position, depth, string, escape, value end, quote end, malformed tail
 # ASCII-only lowercasing keeps indexes aligned with the original text ("İ".lower() is two characters).
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
@@ -639,15 +639,15 @@ class StreamingMarkupFilter:
     Text without "<" passes straight through; a "<" that could still start one of these tags is held only until
     the next chunk shows whether it does. A <tool_call> whose JSON object is complete ends there even if the
     model never writes </tool_call>, so speech after it is kept. Any other block still open when the stream
-    ends is dropped, never spoken, with one exception: if a JSON <tool_call> ends inside a string right after a
-    finished value and a "</tool_call>", an unescaped quote hid that closing tag, so flush() speaks what follows it.
+    ends is dropped, never spoken, with one exception: if malformed bare text after a closed JSON string
+    makes a later quote hide "</tool_call>", flush() can recover speech after that tag.
     """
 
     def __init__(self) -> None:
         self._buf = ""
         self._close: Optional[str] = None  # inside a block: the tag that ends it
         self._json: Optional[bool] = None  # inside <tool_call>: does its body start with "{" or "[{"? (decided once)
-        self._scan: Tuple[int, int, bool, bool, Optional[int]] = _SCAN_START  # resumable JSON scan state
+        self._scan: Tuple[int, int, bool, bool, Optional[int], bool, bool] = _SCAN_START  # resumable JSON scan state
 
     def _tool_json_end(self) -> int:
         """JSON-bodied <tool_call>: index where the block ends, or -1 to wait for more text.
@@ -657,10 +657,15 @@ class StreamingMarkupFilter:
         when what follows is speech rather than more JSON ({ } [ ] ,) or the closing tag (models do omit it).
         The scan resumes where the previous chunk stopped, so a long call costs linear time."""
         buf, close = self._buf, self._close
-        i, depth, in_string, escape, value_end = self._scan
+        i, depth, in_string, escape, value_end, after_quote, malformed_tail = self._scan
         result = -1
         while i < len(buf):
             ch = buf[i]
+            if not in_string and after_quote and not ch.isspace():
+                # Bare text between a closed string and a new quote is evidence
+                # of a malformed quote, not a cut-off JSON string.
+                malformed_tail = malformed_tail or ch not in ":,}]"
+                after_quote = False
             if in_string:
                 if escape:
                     escape = False
@@ -668,6 +673,7 @@ class StreamingMarkupFilter:
                     escape = True
                 elif ch == '"':
                     in_string = False
+                    after_quote = True
             elif ch == '"' and (value_end is None or buf[value_end - 1] == ","):
                 # A quote after a complete value is speech; after a comma it is more JSON.
                 in_string, value_end = True, None
@@ -688,7 +694,7 @@ class StreamingMarkupFilter:
                     break
                 value_end = i + 1  # another value may follow; if speech does, the comma goes with the call
             i += 1
-        self._scan = (i, depth, in_string, escape, value_end)
+        self._scan = (i, depth, in_string, escape, value_end, after_quote, malformed_tail)
         return result
 
     def feed(self, chunk: str) -> str:
@@ -743,15 +749,14 @@ class StreamingMarkupFilter:
     def flush(self) -> str:
         """End of stream: an open block or a partial tag name is dropped; a lone "<" or "</" is just text.
 
-        Exception: a JSON <tool_call> still inside a string at the end, whose last "</tool_call>" follows a
-        finished value ("}" or "]"), had an unescaped quote that hid that closing tag; the text after it is
-        speech and is returned (filtered). A body cut off inside a string stays silent."""
+        Exception: recover speech after a closing tag hidden by a malformed quote only when the
+        scanner observed bare text after a closed JSON string. A cut-off string stays silent."""
         held = "" if self._close else self._buf
         rescue = ""
         if self._close == "</tool_call>" and self._json and self._scan[2]:
             cut = self._buf.translate(_ASCII_LOWER).rfind(self._close)
-            # Only a finished value before the tag means an unescaped quote hid it; a cut-off string does not.
-            if cut != -1 and self._buf[:cut].rstrip().endswith(("}", "]")):
+            # A brace inside an unfinished string is insufficient without malformed-quote evidence.
+            if cut != -1 and self._scan[6] and self._buf[:cut].rstrip().endswith(("}", "]")):
                 rest = StreamingMarkupFilter()
                 rescue = rest.feed(self._buf[cut + len(self._close):]) + rest.flush()
         self._buf, self._close, self._json, self._scan = "", None, None, _SCAN_START

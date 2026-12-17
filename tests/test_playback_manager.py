@@ -290,3 +290,49 @@ async def test_finish_wins_race_against_late_stop_confirmation(tmp_path):
     coordinator.on_tts_end.assert_awaited_once()
     coordinator.cancel_tts.assert_not_called()
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_playback_finish_during_last_stop_failure_prevents_call_cleanup(monkeypatch, tmp_path):
+    import src.core.playback_manager as playback_module
+    from types import SimpleNamespace
+
+    store = SessionStore()
+    session = CallSession(call_id="late-finish", caller_channel_id="late-finish")
+    await store.upsert_call(session)
+    path = tmp_path / "late.ulaw"
+    path.write_bytes(b"audio")
+    playback_id = "late-playback"
+    await store.add_playback(PlaybackRef(
+        playback_id, session.call_id, session.caller_channel_id,
+        None, "sound:late", str(path),
+    ))
+    await store.set_gating_token(session.call_id, playback_id)
+    tasks = []
+    cleanup = AsyncMock()
+    engine = SimpleNamespace(
+        _cleanup_call=cleanup,
+        _fire_and_forget_for_call=lambda _call_id, coro, **_kw: tasks.append(asyncio.create_task(coro)),
+    )
+    ari = MagicMock(engine=engine)
+    manager = PlaybackManager(store, ari, str(tmp_path))
+    monkeypatch.setattr(playback_module, "_CANCEL_RETRY_DELAY", 0.001)
+    monkeypatch.setattr(playback_module, "_CANCEL_STOP_ATTEMPTS", 2)
+    attempts = 0
+
+    async def stop_then_finish(_playback_id):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 2:
+            assert await manager.on_playback_finished(playback_id)
+        return False
+
+    ari.stop_playback = stop_then_finish
+    await manager.retain_cancelled_playback(session.call_id, playback_id)
+    await asyncio.wait_for(asyncio.gather(*tasks), 1)
+    assert attempts == 2
+    cleanup.assert_not_awaited()
+    assert await store.get_by_call_id(session.call_id) is session
+    assert not session.cleanup_in_progress
+    assert await store.get_playback(playback_id) is None
+    assert not path.exists()

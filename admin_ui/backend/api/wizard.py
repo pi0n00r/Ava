@@ -3063,6 +3063,27 @@ def _save_setup_config_locked(config: SetupConfig, selected_google_live_model: s
                 local = _safe_load_no_duplicates(stream.read()) or {}
             local_google = (local.get("providers") or {}).get("google_live") or {}
             google_model_pinned = bool(local_google.get("llm_model"))
+        if config.provider == "google_live":
+            # The wizard can activate a previously staged model. Apply the
+            # engine's mode validator before writing credentials or config.
+            from src.config import GoogleProviderConfig
+            effective = yaml_config if isinstance(yaml_config, dict) else {}
+            google_candidate = dict((effective.get("providers") or {}).get("google_live") or {})
+            if not google_candidate.get("llm_model"):
+                google_candidate["llm_model"] = GOOGLE_LIVE_DEFAULT_MODEL
+            if (
+                not google_candidate.get("use_vertex_ai")
+                and not google_model_pinned
+                and google_candidate["llm_model"] == GOOGLE_LIVE_DEFAULT_MODEL
+            ):
+                google_candidate["llm_model"] = selected_google_live_model
+            try:
+                GoogleProviderConfig.model_validate(google_candidate)
+            except ValueError:
+                raise HTTPException(
+                    400,
+                    "Google Live model is incompatible with the selected API mode or thinking level.",
+                ) from None
         # 1. Update .env
         env_updates = {
             "ASTERISK_HOST": config.asterisk_host,

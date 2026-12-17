@@ -815,15 +815,10 @@ async def test_duplex_caller_transcript_interrupts_only_the_current_buffered_rep
         assert q.pending_bytes and s.call_id in e._provider_output_drain_tasks
         s.tts_started_ts = 1
         event = {"channel": {"id": s.caller_channel_id}}
-        await p._handle_server_content({"serverContent": {"inputTranscription": {"text": "late"}}})
+        await p._handle_server_content({"serverContent": {"inputTranscription": {"text": "..."}}})
         assert not q.closed and not s.barge_in_count
         await e._handle_channel_talking_started(event)
         await e._handle_channel_talking_finished(event)
-        await p._handle_server_content({"serverContent": {"inputTranscription": {"text": "earlier"}}})
-        assert not q.closed and not s.barge_in_count
-        await e._handle_channel_talking_started(event)
-        await p._handle_server_content({"serverContent": {"inputTranscription": {"text": "..."}}})
-        assert not q.closed and not s.barge_in_count
         await p._handle_server_content({"serverContent": {"inputTranscription": {"text": "Wait"}}})
         assert q.closed and q.pending_bytes == 0
         assert s.barge_in_count == 1
@@ -834,6 +829,44 @@ async def test_duplex_caller_transcript_interrupts_only_the_current_buffered_rep
         await p._handle_server_content({"serverContent": audio_content()})
         assert p._audio_response_id == 2
         assert not e._provider_stream_queues[s.call_id].closed
+    finally:
+        release.set()
+        await asyncio.gather(*e._provider_output_drain_tasks.values(), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fresh", [True, False])
+async def test_duplex_transcript_before_talk_requires_current_short_lived_corroboration(fresh):
+    p = provider()
+    p.config.llm_model = "gemini-4-live"
+    e, s = bare_engine(p)
+    s.media_rx_confirmed = True
+    e.no_input_watchdog = None
+    e.config.barge_in = SimpleNamespace(enabled=True)
+    await e.session_store.upsert_call(s)
+    await e.session_store.set_gating_token(s.call_id, "stream-token")
+    p.on_event = e.on_provider_event
+    p._session_store = e.session_store
+    release = asyncio.Event()
+
+    async def hold_drain(*args, **kwargs):
+        await release.wait()
+        return True
+
+    e._wait_for_call_audio_drain = hold_drain
+    try:
+        await p._handle_server_content({"serverContent": {**audio_content(), "generationComplete": True}})
+        q = e._provider_stream_queues[s.call_id]
+        s.tts_started_ts = 1
+        await p._handle_server_content({"serverContent": {"inputTranscription": {"text": "Wait"}}})
+        assert not q.closed and not s.barge_in_count
+        assert s.google_drain_pending_response_id == 1
+        if not fresh:
+            s.google_drain_pending_monotonic -= 1
+        await e._handle_channel_talking_started({"channel": {"id": s.caller_channel_id}})
+        assert q.closed is fresh
+        assert s.barge_in_count == int(fresh)
+        assert not s.google_drain_pending_response_id
     finally:
         release.set()
         await asyncio.gather(*e._provider_output_drain_tasks.values(), return_exceptions=True)

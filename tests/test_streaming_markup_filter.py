@@ -125,9 +125,12 @@ def test_comma_after_a_complete_tool_json_goes_with_the_call():
         assert run(chunks) == "A okay.", chunks
 
 
-def test_unclosed_string_with_a_closing_tag_inside_stays_silent():
-    # The body never closed: the "</tool_call>" sits inside a cut-off string, so nothing after it is speech.
-    text = 'Before. <tool_call>{"note":"</tool_call>private tool text'
+@pytest.mark.parametrize("text", [
+    'Before. <tool_call>{"note":"</tool_call>private tool text',
+    'Before. <tool_call>{"note":"x}</tool_call> private text',
+])
+def test_unclosed_string_with_a_closing_tag_inside_stays_silent(text):
+    # A brace inside the open string cannot make the following text safe speech.
     for chunks in all_two_chunk_splits(text):
         assert run(chunks) == "Before. ", chunks
 

@@ -310,6 +310,11 @@ class PlaybackManager:
             session = await self.session_store.get_by_call_id(call_id)
             if not session or session.cleanup_in_progress or session.cleanup_completed:
                 return
+            current = await self.session_store.get_playback(playback_id)
+            if not current or current.call_id != call_id:
+                # PlaybackFinished may have retired this exact ref during the
+                # final failed stop attempt. The worker then owns no cleanup.
+                return
             # Retry exhaustion is a terminal call failure, not evidence that
             # the remote playback completed. Close the AI context fail-closed
             # and use the engine's existing telephony-ownership cleanup rules.

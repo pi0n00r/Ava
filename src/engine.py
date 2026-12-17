@@ -2024,6 +2024,9 @@ class Engine:
             session.google_playback_drained_monotonic = 0.0
             session.google_output_emission_end_monotonic = 0.0
             session.google_output_interrupted = False
+            session.google_drain_speech_response_id = 0
+            session.google_drain_pending_response_id = 0
+            session.google_drain_pending_monotonic = 0.0
 
         active = getattr(self, "_agent_output_active_calls", None)
         if active is None:
@@ -2158,6 +2161,10 @@ class Engine:
             await self._fail_google_audio_playback(call_id, "google_audio_drain_timeout")
             return
         getattr(self, "_agent_output_active_calls", set()).discard(call_id)
+        if google_provider:
+            session.google_drain_speech_response_id = 0
+            session.google_drain_pending_response_id = 0
+            session.google_drain_pending_monotonic = 0.0
 
         if drained and protected_google and not session.google_output_interrupted:
             # The drain observer already waited this quiet tail. Credit it rather
@@ -13430,10 +13437,6 @@ class Engine:
                 return
             call_id = session.call_id
 
-            # Only a new TALK_DETECT start during the current drain can
-            # corroborate a caller transcript. Text from an older turn can
-            # arrive after generationComplete even in silence.
-            session.google_drain_speech_response_id = 0
             # Asterisk can emit a trailing ChannelTalkingStarted a few milliseconds
             # after streaming playback clears its gating token.  Treating that echo
             # tail as sustained caller speech leaves the inactivity watchdog paused
@@ -13520,8 +13523,18 @@ class Engine:
 
             google = self._google_long_audio_provider(session)
             drain = getattr(self, "_provider_output_drain_tasks", {}).get(call_id)
+            pending_google_response_id = 0
             if google and google.uses_full_duplex_barge_in() and drain and not drain.done():
-                session.google_drain_speech_response_id = google._playback_completed_response_id
+                response_id = google._playback_completed_response_id
+                session.google_drain_speech_response_id = response_id
+                if (
+                    response_id
+                    and session.google_drain_pending_response_id == response_id
+                    and 0 <= time.monotonic() - session.google_drain_pending_monotonic <= 0.5
+                ):
+                    pending_google_response_id = response_id
+                session.google_drain_pending_response_id = 0
+                session.google_drain_pending_monotonic = 0.0
             await self._no_input_note_activity(call_id, "asterisk:talk_detect_barge_in")
 
             # The inactivity watchdog still needs the qualified TALK_DETECT
@@ -13530,6 +13543,13 @@ class Engine:
             if self._google_live_full_duplex_barge_in(
                 session.provider_name, getattr(self, "_call_providers", {}).get(call_id)
             ):
+                if pending_google_response_id:
+                    await self._apply_barge_in_action(
+                        call_id,
+                        source="provider_event",
+                        reason="google_buffered_caller_speech_before_talk",
+                        google_drain_response_id=pending_google_response_id,
+                    )
                 return
 
             # The event may have entered this handler while playback was gated
@@ -13598,7 +13618,8 @@ class Engine:
             if not session:
                 return
             call_id = session.call_id
-            session.google_drain_speech_response_id = 0
+            # A delayed Google transcript can confirm the speech after TALK
+            # finish. The response/drain boundary retires this evidence.
             logger.debug("TalkDetect finished", call_id=call_id, channel_id=channel_id)
             await self._no_input_note_input_state(call_id, False, "asterisk:talk_detect")
             
@@ -16817,10 +16838,25 @@ class Engine:
                 if session.last_barge_in_ts and (time.time() - session.last_barge_in_ts) * 1000 < cooldown_ms:
                     return
                 if (not google or not drain or drain.done() or session.cleanup_in_progress
-                        or session.google_drain_speech_response_id != google_drain_response_id
-                        or session.cleanup_after_tts or session.pending_deferred_transfer is not None
-                        or not google.claim_buffered_interruption(google_drain_response_id)):
+                        or session.cleanup_after_tts or session.pending_deferred_transfer is not None):
                     return
+                if session.google_drain_speech_response_id != google_drain_response_id:
+                    if (
+                        not session.google_drain_speech_response_id
+                        and google_drain_response_id
+                        == google._audio_response_id
+                        == google._playback_response_id
+                        == google._playback_completed_response_id
+                    ):
+                        # Provider transcript and ARI TALK can arrive in either
+                        # order. Retain only the current drain, briefly.
+                        session.google_drain_pending_response_id = google_drain_response_id
+                        session.google_drain_pending_monotonic = time.monotonic()
+                    return
+                if not google.claim_buffered_interruption(google_drain_response_id):
+                    return
+                session.google_drain_pending_response_id = 0
+                session.google_drain_pending_monotonic = 0.0
             # Grok may have finished generating while its transfer handoff is
             # still queued locally. Local VAD/TalkDetect and delayed provider
             # events must preserve the same tail as Grok's speech-start path.

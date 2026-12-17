@@ -26,7 +26,7 @@ def prepare_pipeline_tool_result(tool_name, result, options):
             return result["message"], {}, options
         # A result without its own message must not read as a success it did not report.
         from src.tools.execution_history import normalize_tool_terminal_status
-        if normalize_tool_terminal_status(result, tool_name) == "success":
+        if normalize_tool_terminal_status(result) == "success":
             return f"Tool {tool_name} executed successfully.", {}, options
         return f"Tool {tool_name} did not complete (status: {result.get('status') or 'unknown'}).", {}, options
     status = result.get("status")

@@ -397,6 +397,28 @@ def test_google_live_4_wizard_requires_opt_in_and_preserves_saved_model(install,
     assert "synthetic-key" not in (root / "config/ai-agent.local.yaml").read_text()
 
 
+@pytest.mark.parametrize("incompatible", ["vertex", "thinking"])
+def test_wizard_refuses_staged_fast_model_without_mutating_setup(install, monkeypatch, incompatible):
+    client, root = install
+    base = root / "config/ai-agent.yaml"
+    env = root / ".env"
+    local = root / "config/ai-agent.local.yaml"
+    staged = {"llm_model": "gemini-4-live"}
+    if incompatible == "vertex":
+        staged["use_vertex_ai"] = True
+    else:
+        staged["thinking_level"] = "low"
+    local.write_text(yaml.safe_dump({"providers": {"google_live": staged}}))
+    before = (base.read_bytes(), local.read_bytes(), env.read_bytes())
+    monkeypatch.setattr(wizard, "_discover_google_live_model", AsyncMock(return_value="gemini-3.8-live"))
+
+    result = client.post("/wizard/save", json=setup(provider="google_live", google_key="synthetic-key"))
+    assert result.status_code == 400
+    assert "incompatible" in result.text
+    assert before == (base.read_bytes(), local.read_bytes(), env.read_bytes())
+    assert client.get("/wizard/status").json()["stage"] == "not_started"
+
+
 @pytest.mark.parametrize("pinned,vertex", [(False, False), (True, False), (False, True)])
 def test_wizard_google_discovery_only_replaces_unpinned_developer_default(install, monkeypatch, pinned, vertex):
     client, root = install
