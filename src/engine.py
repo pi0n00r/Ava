@@ -20810,12 +20810,15 @@ class Engine:
         self, session: CallSession, queue: asyncio.Queue, pcm: bytes, sample_rate: int
     ) -> None:
         """The STT queue carries PCM16 at 16 kHz regardless of the RTP engine rate."""
-        resamplers = session.resamplers
-        if resamplers is None or not pcm or len(pcm) % 2 or sample_rate <= 0:
+        if (
+            not self.session_store.is_current_call(session)
+            or not pcm or len(pcm) % 2 or sample_rate <= 0
+        ):
             return
         if sample_rate != PIPELINE_STT_SAMPLE_RATE_HZ:
-            pcm, resamplers.pipeline_16k = resample_audio(
-                pcm, sample_rate, PIPELINE_STT_SAMPLE_RATE_HZ, state=resamplers.pipeline_16k,
+            pcm, session.pipeline_16k_resample_state = resample_audio(
+                pcm, sample_rate, PIPELINE_STT_SAMPLE_RATE_HZ,
+                state=session.pipeline_16k_resample_state,
             )
         if pcm:
             self._note_pipeline_input_audio(session, pcm)

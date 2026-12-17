@@ -143,6 +143,8 @@ class CallSession:
     last_transcript: Optional[str] = None
     pipeline_speech_generation: int = 0  # accepted caller speech, including before STT finalizes
     pipeline_transcript_generation: int = 0
+    # Streaming conversion state belongs to this call, never to a recycled channel ID.
+    pipeline_16k_resample_state: Optional[tuple] = field(default=None, init=False, repr=False, compare=False)
     last_agent_response: Optional[str] = None
     # Resolved caller-inactivity policy and runtime details. The policy is
     # captured per call so a hot reload affects new calls without mutating an

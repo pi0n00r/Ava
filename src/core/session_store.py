@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 """
 SessionStore - Centralized, atomic state management for call sessions.
 
@@ -82,6 +87,14 @@ class SessionStore:
                         local_channel_id=session.local_channel_id)
             return True
     
+    def is_current_call(self, session: CallSession) -> bool:
+        """Check call ownership on this store's event loop before queuing media."""
+        return (
+            self._sessions_by_call_id.get(session.call_id) is session
+            and not session.cleanup_in_progress
+            and not session.cleanup_completed
+        )
+
     async def get_by_call_id(self, call_id: str) -> Optional[CallSession]:
         """Get session by canonical call_id."""
         async with self._lock:
