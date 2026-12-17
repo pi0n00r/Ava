@@ -1,3 +1,8 @@
+// AI-NOTICE:Schema-Version=0.1
+// AI-NOTICE:License=AGPL-3.0-or-later
+// AI-NOTICE:Project=Ava
+// AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 package troubleshoot
 
 import (
@@ -37,7 +42,7 @@ func NewLLMAnalyzer() (*LLMAnalyzer, error) {
 	switch provider {
 	case "openai":
 		apiKey = os.Getenv("OPENAI_API_KEY")
-		model = "gpt-4o-mini" // Fast and cost-effective
+		model = "gpt-6-luna"
 	case "anthropic":
 		apiKey = os.Getenv("ANTHROPIC_API_KEY")
 		model = "claude-haiku-5-5" // Fast and cost-effective
@@ -268,7 +273,10 @@ func (llm *LLMAnalyzer) buildPrompt(analysis *Analysis, logData string) string {
 
 // callOpenAI makes OpenAI API request
 func (llm *LLMAnalyzer) callOpenAI(prompt string) (string, error) {
-	url := "https://api.openai.com/v1/chat/completions"
+	return llm.callOpenAIEndpoint(prompt, "https://api.openai.com/v1/chat/completions")
+}
+
+func (llm *LLMAnalyzer) callOpenAIEndpoint(prompt, url string) (string, error) {
 
 	requestBody := map[string]interface{}{
 		"model": llm.model,
@@ -278,8 +286,8 @@ func (llm *LLMAnalyzer) callOpenAI(prompt string) (string, error) {
 				"content": prompt,
 			},
 		},
-		"max_tokens":  800,
-		"temperature": 0.3,
+		"max_completion_tokens": 800,
+		"reasoning_effort":      "none",
 	}
 
 	jsonData, err := json.Marshal(requestBody)

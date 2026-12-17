@@ -417,3 +417,27 @@ def test_wizard_google_discovery_only_replaces_unpinned_developer_default(instal
         assert actual == (default if pinned or vertex else legacy)
         if pinned:
             assert yaml.safe_load(local.read_text())["providers"]["google_live"]["llm_model"] == default
+
+
+@pytest.mark.parametrize("options, key, field, expected", [
+    ({}, "openai_realtime", "model", "gpt-realtime-2.1"),
+    ({"provider": "local_hybrid", "hybrid_llm_provider": "openai"},
+     "openai_llm", "chat_model", "gpt-6-luna"),
+])
+def test_wizard_openai_defaults_only_on_creation(install, options, key, field, expected):
+    from src.utils.provider_catalog import provider_models
+
+    role = ("openai_realtime", "realtime") if key == "openai_realtime" else ("openai", "llm")
+    assert expected in {
+        row["id"] for row in provider_models(*role)
+        if row.get("status") not in {"retired", "deprecated", "legacy"}
+    }
+    client, root = install
+    path = root / "config/ai-agent.local.yaml"
+    for model in (expected, "operator-choice"):
+        response = client.post("/wizard/save", json=setup(**options))
+        assert response.status_code == 200, response.text
+        local = yaml.safe_load(path.read_text())
+        assert local["providers"][key][field] == model
+        local["providers"][key][field] = "operator-choice"
+        path.write_text(yaml.safe_dump(local))

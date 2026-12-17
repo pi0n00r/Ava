@@ -1,3 +1,8 @@
+// AI-NOTICE:Schema-Version=0.1
+// AI-NOTICE:License=AGPL-3.0-or-later
+// AI-NOTICE:Project=Ava
+// AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 package config
 
 import (
@@ -134,9 +139,14 @@ func (v *Validator) validateProviderConfig(provider string, config map[string]in
 	switch provider {
 	case "openai_realtime":
 		if model, ok := config["model"].(string); ok {
-			if model == "gpt-realtime" || model == "gpt-realtime-mini" {
+			switch model {
+			case "gpt-realtime-2.1", "gpt-realtime-2.1-mini", "gpt-realtime-1.5":
 				result.Passed = append(result.Passed, fmt.Sprintf("OpenAI model '%s' valid", model))
-			} else {
+			case "gpt-realtime-2":
+				result.Warnings = append(result.Warnings, fmt.Sprintf("OpenAI model %q retires June 1, 2027. Verify project access to gpt-realtime-2.1.", model))
+			case "gpt-realtime", "gpt-realtime-2025-08-28", "gpt-realtime-mini", "gpt-realtime-mini-2025-12-15", "gpt-4o-realtime", "gpt-4o-mini-realtime":
+				result.Warnings = append(result.Warnings, fmt.Sprintf("OpenAI model %q retires January 20, 2027. Verify access to a current Realtime model.", model))
+			default:
 				result.Warnings = append(result.Warnings, fmt.Sprintf("OpenAI model '%s' may be outdated", model))
 			}
 		}
