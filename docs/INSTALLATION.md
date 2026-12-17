@@ -67,6 +67,7 @@ The maintained v7.8.6 release retains the prior 7.x corrections and updates exis
 It retains the 7.x Compose layout, services, account format and data. No new
 8.x preparation or migration is included. Review the
 [release notes](releases/v7.8.6.md) and
+[validation status](baselines/golden/v7.8.6-validation-matrix.md) and
 [upstream fix tracking](UPSTREAM_FIX_TRACKING.md).
 
 Verify the maintained v7.8.6 tag and artifacts before running the commands below. A maintainer-directed
