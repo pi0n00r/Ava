@@ -1,3 +1,8 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=AGPL-3.0-or-later
+# AI-NOTICE:Project=Ava
+# AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+
 import asyncio
 import docker
 import logging
@@ -45,6 +50,7 @@ from services.google_live_validation import (
     GOOGLE_LIVE_DEFAULT_MODEL,
     GOOGLE_MODELS_URL,
     build_google_key_validation_result,
+    GOOGLE_LIVE_OPT_IN_MODELS,
     extract_google_live_models as _extract_google_live_models,
     select_google_live_model as _select_google_live_model,
 )
@@ -69,7 +75,8 @@ async def _discover_google_live_model(api_key: str) -> Optional[str]:
             data = response.json()
             models = data.get("models", [])
             live_models = _extract_google_live_models(models)
-            return _select_google_live_model(live_models)
+            # Setup has no explicit model picker; opt-in models need a provider selection.
+            return _select_google_live_model([m for m in live_models if m not in GOOGLE_LIVE_OPT_IN_MODELS])
     except Exception:
         return None
 
@@ -3020,7 +3027,7 @@ async def save_setup_config(config: SetupConfig):
     selected_google_live_model = GOOGLE_LIVE_DEFAULT_MODEL
     if config.provider == "google_live":
         discovered_model = await _discover_google_live_model(config.google_key or saved["GOOGLE_API_KEY"])
-        if discovered_model:
+        if discovered_model and discovered_model.removeprefix("models/") not in GOOGLE_LIVE_OPT_IN_MODELS:
             selected_google_live_model = discovered_model
             logger.info("Resolved Google Live model for setup: %s", selected_google_live_model)
         else:
@@ -3048,6 +3055,13 @@ def _save_setup_config_locked(config: SetupConfig, selected_google_live_model: s
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         from services.onboarding import write_state, effective_config
         yaml_config = effective_config()
+        google_model_pinned = False
+        if config.provider == "google_live" and os.path.isfile(LOCAL_CONFIG_PATH):
+            from api.config import _safe_load_no_duplicates
+            with open(LOCAL_CONFIG_PATH, "r", encoding="utf-8") as stream:
+                local = _safe_load_no_duplicates(stream.read()) or {}
+            local_google = (local.get("providers") or {}).get("google_live") or {}
+            google_model_pinned = bool(local_google.get("llm_model"))
         # 1. Update .env
         env_updates = {
             "ASTERISK_HOST": config.asterisk_host,
@@ -3298,7 +3312,12 @@ def _save_setup_config_locked(config: SetupConfig, selected_google_live_model: s
                         "type": "full",
                         "capabilities": ["stt", "llm", "tts"]
                     })
-                providers["google_live"]["llm_model"] = selected_google_live_model
+                google = providers["google_live"]
+                if google.get("use_vertex_ai"):
+                    if not google.get("llm_model"):
+                        google["llm_model"] = GOOGLE_LIVE_DEFAULT_MODEL
+                elif not google_model_pinned and google.get("llm_model") in (None, "", GOOGLE_LIVE_DEFAULT_MODEL):
+                    google["llm_model"] = selected_google_live_model
                 providers["google_live"]["greeting"] = config.greeting
                 providers["google_live"]["instructions"] = f"You are {config.ai_name}, a {config.ai_role}. Be helpful and concise."
 
@@ -3495,6 +3514,10 @@ def _save_setup_config_locked(config: SetupConfig, selected_google_live_model: s
                     )
                     local_override = {}
 
+            if google_model_pinned:
+                local_override.setdefault("providers", {}).setdefault("google_live", {})["llm_model"] = (
+                    providers["google_live"]["llm_model"]
+                )
             local_content = yaml.dump(local_override, default_flow_style=False, sort_keys=False)
             try:
                 from api.config import _keep_local_comments

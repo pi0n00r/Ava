@@ -1,3 +1,9 @@
+/* AI-NOTICE:Schema-Version=0.1
+ * AI-NOTICE:License=AGPL-3.0-or-later
+ * AI-NOTICE:Project=Ava
+ * AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+ */
+
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -7,9 +13,25 @@ import {
     getGoogleLiveVertexRegionSupport,
     isGoogleLiveModelCompatible,
     preferredGoogleLiveVertexRegion,
+    normalizeGoogleLiveModelForUi,
 } from './googleLiveModels';
 
 describe('Google Live model API compatibility', () => {
+    it('offers Live 1 only on the Developer API and preserves its model alias', () => {
+        expect(GOOGLE_LIVE_MODEL_GROUPS.find(group => group.label === 'Gemini Developer API')?.options)
+            .toContainEqual({ value: 'gemini-live-1', label: 'Gemini Live 1 (GA, fast mode)' });
+        expect(isGoogleLiveModelCompatible('gemini-live-1', false)).toBe(true);
+        expect(isGoogleLiveModelCompatible('models/gemini-live-1', true)).toBe(false);
+        expect(normalizeGoogleLiveModelForUi('models/gemini-live-1')).toBe('gemini-live-1');
+        expect(GOOGLE_LIVE_MODEL_GROUPS.flatMap(group => group.options).map(option => option.value)).not.toContain('gemini-live-duplex-1');
+    });
+    it('keeps Gemini 4 Live in the Developer API group', () => {
+        expect(GOOGLE_LIVE_MODEL_GROUPS.find(group => group.label === 'Gemini Developer API')?.options)
+            .toContainEqual({ value: 'gemini-4-live', label: 'Gemini 4 Live (fast mode)' });
+        expect(isGoogleLiveModelCompatible('gemini-4-live', false)).toBe(true);
+        expect(isGoogleLiveModelCompatible('models/gemini-4-live', true)).toBe(false);
+    });
+
     it('offers Gemini 3.8 Live on both Developer API and Vertex AI', () => {
         expect(GOOGLE_LIVE_MODEL_GROUPS.find(group => group.label === 'Both Google APIs')?.options)
             .toContainEqual({ value: 'gemini-3.8-live', label: 'Gemini 3.8 Live (GA)' });

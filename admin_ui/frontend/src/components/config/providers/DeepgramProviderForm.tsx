@@ -1,3 +1,9 @@
+/* AI-NOTICE:Schema-Version=0.1
+ * AI-NOTICE:License=AGPL-3.0-or-later
+ * AI-NOTICE:Project=Ava
+ * AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
+ */
+
 import { modelOptions, modelIds, providerDefault, providerVoices, providerModels } from '../../../config/providerCatalog';
 import ConnectionRecoveryFields from './ConnectionRecoveryFields';
 import React, { useEffect, useState } from 'react';
@@ -393,7 +399,12 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                             {config.think_model && !modelIds('deepgram', 'llm').includes(config.think_model) && <option value={config.think_model}>{config.think_model} (configured)</option>}
                             {modelOptions('deepgram', 'llm').map(model => <option key={model.value} value={model.value}>{model.label}</option>)}
                         </select>
-                        <p className="text-xs text-muted-foreground">Deepgram-managed OpenAI models only. New calls use this setting; test tool calls before rollout.</p>
+                        <p className="text-xs text-muted-foreground">Deepgram-managed OpenAI models only. Standard and Advanced are Deepgram pricing tiers. Test tool calls before rollout.</p>
+                        {['gpt-6-luna', 'gpt-6.1-terra'].includes(config.think_model ?? '') && (
+                            <p className="text-xs text-muted-foreground">
+                                AVA disables reasoning for this model when tools are enabled so function calls can run. Tool-free calls use the provider default.
+                            </p>
+                        )}
                     </div>
                     <div className="space-y-2">
                         <label htmlFor="deepgram-tts-version" className="text-sm font-medium">TTS API Version</label>
