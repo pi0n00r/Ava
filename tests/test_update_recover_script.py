@@ -1218,8 +1218,8 @@ validate_args
 
 def test_recovery_help_requires_the_corrected_release_stage() -> None:
     usage = _script().split("usage() {", 1)[1].split("\nOptions:", 1)[0]
-    assert "verified maintained v7.8.6 release tag" in usage
-    assert "AAVA_RECOVERY_REF=v7.8.6" in usage
+    assert "verified maintained v7.8.7 release tag" in usage
+    assert "AAVA_RECOVERY_REF=v7.8.7" in usage
     assert "Do not use the v7.7.5 script or substitute main" in usage
     assert "AAVA_RECOVERY_REF=v7.7.5" not in usage
 
