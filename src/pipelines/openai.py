@@ -39,7 +39,7 @@ from ..audio import (
 from ..config import AppConfig, OpenAIProviderConfig, resolve_openai_tts_transport
 from ..utils.provider_catalog import provider_default, provider_models
 from ..logging_config import get_logger
-from .base import LLMComponent, STTComponent, TTSComponent, LLMResponse
+from .base import LLMComponent, STTComponent, TTSComponent, LLMResponse, parse_tool_call_arguments
 from .openai_realtime_tts import RealtimeTTSPool
 from ..tools.registry import tool_registry
 
@@ -747,10 +747,11 @@ class OpenAILLMAdapter(LLMComponent):
                                 parsed_tool_calls.append({
                                     "id": tc.get("id"),
                                     "name": name,
-                                    "parameters": json.loads(args),
+                                    "parameters": parse_tool_call_arguments(args),
                                     "type": tc.get("type", "function")
                                 })
                             except Exception as e:
+                                metadata["rejected_tool_calls"] = True
                                 logger.warning("Failed to parse tool call", error=str(e))
                         
                         logger.info("OpenAI chat completion received with tools", **log_ctx)
@@ -957,8 +958,13 @@ class OpenAILLMAdapter(LLMComponent):
                                 func = tc_delta.get("function", {})
                                 if func.get("name"):
                                     entry["name"] = func["name"]
-                                if func.get("arguments"):
-                                    entry["arguments"] += func["arguments"]
+                                arguments = func.get("arguments")
+                                if isinstance(arguments, dict):
+                                    arguments = json.dumps(arguments) if arguments else ""
+                                if isinstance(arguments, str):
+                                    entry["arguments"] += arguments
+                                elif arguments is not None:
+                                    entry["invalid_arguments"] = True
                     except json.JSONDecodeError:
                         continue
 
@@ -967,9 +973,13 @@ class OpenAILLMAdapter(LLMComponent):
                 for idx in sorted(_tool_call_accum):
                     entry = _tool_call_accum[idx]
                     try:
-                        params = json.loads(entry["arguments"]) if entry["arguments"] else {}
-                    except json.JSONDecodeError:
-                        params = {}
+                        params = parse_tool_call_arguments(entry["arguments"])
+                    except (ValueError, TypeError, RecursionError):
+                        entry["invalid_arguments"] = True
+                    if entry.get("invalid_arguments"):
+                        self._finish_reason_by_call[call_id] = "tool_calls"
+                        logger.warning("Skipping invalid streamed tool arguments", call_id=call_id)
+                        continue
                     self._pending_tool_calls_by_call[call_id].append({
                         "id": entry["id"],
                         "name": entry["name"],

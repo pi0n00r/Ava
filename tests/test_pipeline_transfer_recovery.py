@@ -1573,6 +1573,7 @@ async def test_dropped_serial_tool_entry_cannot_authorize_recovery(monkeypatch):
     await adapter.start()
     response = await adapter.generate("c", ASK, {}, {"tools": TOOLS})
     assert response.tool_calls == [] and response.metadata["had_tool_calls"] is True
+    assert response.metadata["rejected_tool_calls"] is True
 
     class OriginalToolEntry(_PromiseOnlyLLM):
         async def generate(self, *args):
@@ -1583,6 +1584,7 @@ async def test_dropped_serial_tool_entry_cannot_authorize_recovery(monkeypatch):
     try:
         await asyncio.sleep(0.1)
         assert llm.recovery_requests == [] and tool.calls == []
+        assert not any(message["role"] == "assistant" for message in session.conversation_history)
     finally:
         await engine._cleanup_call(session.call_id)
 

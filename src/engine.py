@@ -22297,6 +22297,9 @@ class Engine:
                                 tools_cfg = (
                                     self._tool_config_for_session(session).get("tools") or {}
                                 )
+                                finish_reason = getattr(
+                                    pipeline.llm_adapter, "_finish_reason_by_call", {}
+                                ).pop(call_id, None)
                                 recovery = await self._pipeline_transfer_recovery(
                                     call_id=call_id,
                                     session=session,
@@ -22305,9 +22308,7 @@ class Engine:
                                     context_for_llm=context_for_llm,
                                     llm_options=llm_options,
                                     response_text=response_text,
-                                    finish_reason=getattr(
-                                        pipeline.llm_adapter, "_finish_reason_by_call", {}
-                                    ).pop(call_id, None),
+                                    finish_reason=finish_reason,
                                     newer_input=newer_input,
                                 ) if queued_speech_generation is not None and queued_transcript_generation is not None else None
                                 if recovery and (recovery.get("tool_call") or recovery.get("clarify")):
@@ -22362,7 +22363,7 @@ class Engine:
                                     return
                                 elif recovery and recovery.get("stale"):
                                     return
-                                elif self._is_pipeline_farewell_without_tool(
+                                elif finish_reason != "tool_calls" and self._is_pipeline_farewell_without_tool(
                                     transcript_text,
                                     response_text,
                                     resolve_hangup_policy(tools_cfg),
@@ -22427,6 +22428,8 @@ class Engine:
                         if isinstance(llm_result, LLMResponse):
                             response_text = (llm_result.text or "").strip()
                             tool_calls = llm_result.tool_calls
+                            if (llm_result.metadata or {}).get("rejected_tool_calls"):
+                                response_text = ""
                         else:
                             response_text = (str(llm_result) or "").strip()
                             tool_calls = []
