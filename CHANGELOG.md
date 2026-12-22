@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Complete the selected upstream v8.0.3 checkpoint: interrupted playback-drain recovery with explicit engine turn interruption, scoped procfs recovery, Buildx/Compose x/net v0.64.0 verification, and preserved explicit reasoning settings.
+
 - Accept empty and object-shaped OpenAI tool arguments while rejecting malformed or non-object arguments instead of executing them with empty parameters.
 - Keep valid sibling tool calls, mark rejected streamed attempts, retry a rejected tool-only stream without tools, and prevent rejected responses from triggering the farewell fallback or speaking an unvalidated serial reply.
 - Refresh the existing Admin Google Auth client floor to the upstream-supported 2.63.5 release. No Google model-catalog change is included in this focused release.
@@ -3650,9 +3652,3 @@ Version 4.1 introduces **unified tool calling architecture** enabling AI agents 
 [4.5.1]: https://github.com/hkjarral/Asterisk-AI-Voice-Agent/releases/tag/v4.5.1
 [4.5.0]: https://github.com/hkjarral/Asterisk-AI-Voice-Agent/releases/tag/v4.5.0
 [4.0.0]: https://github.com/hkjarral/Asterisk-AI-Voice-Agent/releases/tag/v4.0.0
-
-## v7.9.0 checkpoint completion — 2026-12-22
-
-Selected upstream v8.0.3 interrupted-drain and scoped procfs-recovery fixes,
-Buildx/Compose x/net v0.64.0 checks, and preservation of explicit reasoning
-settings. See docs/UPSTREAM_FIX_TRACKING.md for deferred/excluded work.

@@ -2662,3 +2662,18 @@ async def test_pipeline_file_greeting_converts_wideband(monkeypatch):
         assert await asyncio.wait_for(played.get(), 2) == ("pipeline-tts-greeting", 800)
     finally:
         await engine._cleanup_call("wide")
+
+
+@pytest.mark.asyncio
+async def test_interrupted_tool_speech_raises_turn_interruption_without_stopping_new_stream():
+    engine = Engine.__new__(Engine)
+    engine.config = SimpleNamespace(downstream_mode="stream")
+    manager = _DrainingStreamingStub()
+    manager.stop_streaming_playback = AsyncMock(return_value=False)
+    engine.streaming_playback_manager = manager
+    pipeline = SimpleNamespace(tts_adapter=_PCM16TTS(),
+        tts_options={"format": {"encoding": "linear16", "sample_rate_hz": 16000}})
+    with pytest.raises(_PipelinePlaybackInterrupted):
+        await engine._stream_pipeline_tts_text(
+            "call-tool", SimpleNamespace(), pipeline, "Available slots")
+    manager.stop_streaming_playback.assert_awaited_once_with("call-tool", drain=True)

@@ -895,7 +895,8 @@ async def test_no_input_wait_keeps_gating_active_until_transport_drains(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_pipeline_no_input_announcement_uses_streaming_media_not_file_player():
+@pytest.mark.parametrize("drained", [True, False])
+async def test_pipeline_no_input_announcement_uses_streaming_media_not_file_player(drained):
     class _TTS:
         downstream_mode_override = "stream"
 
@@ -929,7 +930,7 @@ async def test_pipeline_no_input_announcement_uses_streaming_media_not_file_play
                     break
                 self.chunks.append(chunk)
             self.active = False
-            return True
+            return drained
 
     engine = Engine.__new__(Engine)
     engine.config = SimpleNamespace(downstream_mode="stream")
@@ -953,14 +954,17 @@ async def test_pipeline_no_input_announcement_uses_streaming_media_not_file_play
     session.pipeline_name = "local_hybrid"
     await engine.session_store.upsert_call(session)
 
-    assert await engine._speak_no_input_announcement(
+    assert (await engine._speak_no_input_announcement(
         "pipeline-idle",
         "Are you still there?",
         "check_in",
-    )
+    )) is drained
     assert manager.chunks == [b"audio-a", b"audio-b"]
     assert sum(len(chunk) for chunk in manager.chunks) > 0
     engine.playback_manager.play_audio.assert_not_awaited()
+
+    assert session.no_input_state["announcement_delivery_complete"] is drained
+    assert bool(session.conversation_history) is drained
 
 
 @pytest.mark.asyncio
