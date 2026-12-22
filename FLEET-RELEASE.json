@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "project": "Ava",
-  "release": "7.8.7",
-  "sourceCommit": "f171f168c19c0d75f34b6a7ccbb52bdda189d5cb",
-  "sourceTree": "d48d015cf1e026600768a3e6a5f399e064550be2",
+  "release": "7.9.0",
+  "sourceCommit": "d1276d186205b1a6652b05de7529b28372175fac",
+  "sourceTree": "f446a9e0c14d12f44ab4cf7075e62bda3b522429",
   "reconstructionBoundaryCommit": "ac59ca088cacd76d71291bf9bec6827c104f913f",
   "upstreamBaseCommit": "64df6909c865da3c067d4bc639b40241852339b5",
   "provenanceBridgeCommit": "4546da569ff13e07976a0cb34c1953a1b71a89dc",
@@ -249,6 +249,20 @@
       "appliedCommit": "1c99ab48c889c9a02be540a11ab07ff8c6f42747",
       "scope": [
         "Refresh existing Local AI inference and speech dependencies with a rebuilt CUDA base."
+      ]
+    },
+    {
+      "upstreamCommit": "47b09f809a2473fadb0a9bcdd0798a4c62ed28f6",
+      "appliedCommit": "903a385df1857650f86f384367ecd12fa7d5a563",
+      "scope": [
+        "Accept empty OpenAI tool arguments and reject malformed streamed or serial arguments without the 8.x pipeline refactor."
+      ]
+    },
+    {
+      "upstreamCommit": "3d2ebe5bb956beaa3db41ecb564de6364ea2eaa6",
+      "appliedCommit": "d1276d186205b1a6652b05de7529b28372175fac",
+      "scope": [
+        "Refresh the existing Admin Google Auth client floor without unrelated Admin or frontend changes."
       ]
     }
   ],
