@@ -530,7 +530,7 @@ class _PromiseOnlyLLM(LLMComponent):
         return self.recovered
 
 
-async def _run_turn(monkeypatch, llm, caller_text, *, verified=True, stt_adapter=None, stt_options=None):
+async def _run_turn(monkeypatch, llm, caller_text, *, verified=True, stt_adapter=None, stt_options=None, turn_finished=None):
     engine = Engine(
         AppConfig(
             default_provider="local",
@@ -556,6 +556,14 @@ async def _run_turn(monkeypatch, llm, caller_text, *, verified=True, stt_adapter
         ),
     )
     engine.ari_client.set_channel_var = AsyncMock(return_value=True)
+    if turn_finished is not None:
+        original_stop_model_wait = engine._stop_pipeline_model_wait
+
+        async def stop_model_wait(call_id, owned_task):
+            await original_stop_model_wait(call_id, owned_task)
+            turn_finished.set()
+
+        monkeypatch.setattr(engine, "_stop_pipeline_model_wait", stop_model_wait)
     session = CallSession(call_id="call-recovery", caller_channel_id="call-recovery")
     session.pipeline_name = "p"
     session.context_name = "ctx"
@@ -708,10 +716,10 @@ async def test_rejected_stream_retry_cannot_dispatch_a_second_tool(monkeypatch, 
             )
 
     llm = RejectedStreamLLM([_blind("sales")])
-    engine, session, tool = await _run_turn(monkeypatch, llm, ASK)
+    turn_finished = asyncio.Event()
+    engine, session, tool = await _run_turn(monkeypatch, llm, ASK, turn_finished=turn_finished)
     try:
-        await asyncio.wait_for(llm.done.wait(), timeout=2)
-        await asyncio.sleep(0.1)
+        await asyncio.wait_for(turn_finished.wait(), timeout=2)
         assert llm.retry_options["tools"] == []
         assert llm.retry_options["tools_enabled"] is False
         assert llm.recovery_requests == []
@@ -1643,10 +1651,12 @@ async def test_hangup_retry_does_not_speak_rejected_tool_text(monkeypatch):
             )
 
     llm = RejectedHangupRetry([])
-    engine, session, tool = await _run_turn(monkeypatch, llm, "What are your opening hours?")
+    turn_finished = asyncio.Event()
+    engine, session, tool = await _run_turn(
+        monkeypatch, llm, "What are your opening hours?", turn_finished=turn_finished,
+    )
     try:
-        await asyncio.wait_for(llm.done.wait(), timeout=2)
-        await asyncio.sleep(0.1)
+        await asyncio.wait_for(turn_finished.wait(), timeout=2)
         assert llm.retry_options["tools"] == []
         assert llm.retry_options["tools_enabled"] is False
         assert not any(message["role"] == "assistant" for message in session.conversation_history)
