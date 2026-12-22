@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Accept empty and object-shaped OpenAI tool arguments while rejecting malformed or non-object arguments instead of executing them with empty parameters.
-- Keep valid sibling tool calls, mark rejected streamed attempts, and prevent a rejected tool response from triggering the farewell fallback or speaking an unvalidated serial reply.
+- Keep valid sibling tool calls, mark rejected streamed attempts, retry a rejected tool-only stream without tools, and prevent rejected responses from triggering the farewell fallback or speaking an unvalidated serial reply.
 - Refresh the existing Admin Google Auth client floor to the upstream-supported 2.63.5 release. No Google model-catalog change is included in this focused release.
 
 This is a focused 7.x correction adapted from upstream `47b09f80`, not the 8.x pipeline refactor. Source and package verification do not establish live-call acceptance or authorize deployment over v7.8.5.
