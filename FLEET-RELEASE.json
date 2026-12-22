@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "project": "Ava",
   "release": "7.9.0",
-  "sourceCommit": "23ac4c600eb5da6d6c762e98d6f4dc7896c39142",
-  "sourceTree": "88d866aa6503236e3422fdfe6c10e52925e8e175",
+  "sourceCommit": "bd675ff9e18e837c48b057e9ff61aece3e01bf53",
+  "sourceTree": "63c9b4a443779da02efd0911dd730b20aabd23c5",
   "reconstructionBoundaryCommit": "ac59ca088cacd76d71291bf9bec6827c104f913f",
   "upstreamBaseCommit": "64df6909c865da3c067d4bc639b40241852339b5",
   "provenanceBridgeCommit": "4546da569ff13e07976a0cb34c1953a1b71a89dc",
@@ -264,6 +264,27 @@
       "scope": [
         "Refresh the existing Admin Google Auth client floor without unrelated Admin or frontend changes."
       ]
+    },
+    {
+      "upstreamCommit": "b5682f809980c991849f4bb98d2aa8f2b8569b29",
+      "appliedCommit": "bd675ff9e18e837c48b057e9ff61aece3e01bf53",
+      "scope": [
+        "Interrupted stream drain cancellation only; full continuation rewrite deferred."
+      ]
+    },
+    {
+      "upstreamCommit": "5e4ad7cfd48b94dba16f483f9a0886569b6b4eb4",
+      "appliedCommit": "bd675ff9e18e837c48b057e9ff61aece3e01bf53",
+      "scope": [
+        "Bounded procfs mount recovery, preserving external runtime identity checks."
+      ]
+    },
+    {
+      "upstreamCommit": "feeda17af4f0a6fd83299c650e1a45323985e051",
+      "appliedCommit": "bd675ff9e18e837c48b057e9ff61aece3e01bf53",
+      "scope": [
+        "Build and verify Buildx/Compose x/net v0.64.0."
+      ]
     }
   ],
   "recodeBaseCommit": "1afc3629b700437dc253eeb4a7609ec4bb440056",
@@ -301,6 +322,12 @@
     "leadTimeSourcePullRequest": "https://github.com/pi0n00r/Ava/pull/14",
     "leadTimeSourceCommit": "ee6bfdf7853dd492a145caf7d313fec17214cb45"
   },
-  "upstreamFixesReviewedThrough": "701136f5e08b292f16c58dd58a2ff88696bd9e85",
-  "upstreamFixesPolicy": "Select compatible 7.x corrections to existing providers; this release excludes new providers and the 8.x migration."
+  "upstreamFixesReviewedThrough": "feeda17af4f0a6fd83299c650e1a45323985e051",
+  "upstreamFixesPolicy": "Select compatible 7.x corrections to existing providers; this release excludes new providers and the 8.x migration.",
+  "upstreamSelectedFixCheckpoint": {
+    "version": "8.0.3",
+    "commit": "feeda17af4f0a6fd83299c650e1a45323985e051",
+    "policy": "Selective integration; pending and excluded scopes remain in docs/UPSTREAM_FIX_TRACKING.md",
+    "release": "7.9.0"
+  }
 }
