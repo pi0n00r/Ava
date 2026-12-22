@@ -11360,15 +11360,21 @@ class Engine:
             await self._put_pipeline_stream_chunk(
                 call_id, stream_id, stream_queue, None
             )
-            await self.streaming_playback_manager.stop_streaming_playback(
+            drained = await self.streaming_playback_manager.stop_streaming_playback(
                 call_id, drain=True
             )
+            if not drained:
+                raise _PipelinePlaybackInterrupted("Streaming response interrupted before drain")
             logger.info(
                 "Pipeline tool continuation streaming completed",
                 call_id=call_id,
                 stream_id=stream_id,
             )
             return stream_id
+        except _PipelinePlaybackInterrupted:
+            # The interrupting owner already stopped/replaced this stream.
+            # Do not stop a newer caller turn while unwinding this response.
+            raise
         except Exception:
             try:
                 await self.streaming_playback_manager.stop_streaming_playback(call_id)
@@ -21957,7 +21963,11 @@ class Engine:
                                     )
                                     # Wait for filler playback to finish, then release the
                                     # streaming slot so the real LLM→TTS overlap can use it.
-                                    await self.streaming_playback_manager.stop_streaming_playback(call_id, drain=True)
+                                    if not await self.streaming_playback_manager.stop_streaming_playback(call_id, drain=True):
+                                        if _old_pn is not None:
+                                            self._assign_session_provider(session, _old_pn)
+                                        await self._no_input_note_processing(call_id, False)
+                                        return
                                     # Backdate tts_ended_ts so the post_tts_end_protection_ms
                                     # window has already expired. This avoids blocking barge-in
                                     # between filler and real response, while keeping the echo

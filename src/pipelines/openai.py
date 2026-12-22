@@ -1271,14 +1271,9 @@ class OpenAILLMAdapter(LLMComponent):
         official_openai = _url_host(merged.get("chat_base_url", "")) == "api.openai.com"
         modern_openai = official_openai and model.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4"))
         effort = merged.get("reasoning_effort")
-        if modern_openai and model.startswith("gpt-6.2-"):
-            if merged.get("tools"):
-                raise ValueError("This OpenAI model requires the Responses API for tools; select gpt-6-luna or another Chat Completions tool-capable model")
-            if effort == "none":
-                raise ValueError("GPT-6.2 does not support reasoning_effort none; omit it or select a supported reasoning effort")
-        # Luna supports function calls on Chat Completions only with reasoning off.
-        if modern_openai and model.startswith("gpt-6-luna") and merged.get("tools"):
-            effort = "none"
+        # Preserve operator-selected reasoning, including explicit off/none.
+        # Model-name guesses must not refuse a request or silently override it.
+        # The selected endpoint reports unsupported model/API combinations.
         if effort is not None and (modern_openai or not official_openai):
             payload["reasoning_effort"] = effort
         if merged.get("temperature") is not None and not modern_openai:
