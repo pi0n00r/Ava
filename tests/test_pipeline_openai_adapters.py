@@ -610,6 +610,113 @@ async def _stream_tool_calls(tool_call_deltas):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", ["", "  ", None, "null", {}, '{"reason":"done"}'])
+async def test_openai_llm_generate_accepts_empty_and_object_tool_arguments(arguments):
+    app_config = _build_app_config()
+    provider_config = OpenAIProviderConfig(**app_config.providers["openai"])
+    body = json.dumps({"choices": [{"message": {"tool_calls": [
+        {"id": "call_1", "function": {"name": "hangup_call", "arguments": arguments}}
+    ]}}]}).encode("utf-8")
+    adapter = OpenAILLMAdapter(
+        "openai_llm", app_config, provider_config, {"use_realtime": False},
+        session_factory=lambda: _FakeSession(body),
+    )
+    await adapter.start()
+
+    result = await adapter.generate("call-1", "hello", {}, {})
+
+    assert result.tool_calls[0]["parameters"] == ({"reason": "done"} if arguments == '{"reason":"done"}' else {})
+    assert not result.metadata.get("rejected_tool_calls")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", ["{", "[]", "false", 123, [1]])
+async def test_openai_llm_generate_rejects_malformed_tool_arguments(arguments):
+    app_config = _build_app_config()
+    provider_config = OpenAIProviderConfig(**app_config.providers["openai"])
+    body = json.dumps({"choices": [{"message": {"tool_calls": [
+        {"id": "bad", "function": {"name": "hangup_call", "arguments": arguments}},
+        {"id": "good", "function": {"name": "lookup", "arguments": '{"ext":"100"}'}},
+    ]}}]}).encode("utf-8")
+    adapter = OpenAILLMAdapter(
+        "openai_llm", app_config, provider_config, {"use_realtime": False},
+        session_factory=lambda: _FakeSession(body),
+    )
+    await adapter.start()
+
+    result = await adapter.generate("call-1", "hello", {}, {})
+
+    assert [(call["id"], call["parameters"]) for call in result.tool_calls] == [("good", {"ext": "100"})]
+    assert result.metadata["rejected_tool_calls"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", ["", "  ", None, "null", {}])
+async def test_openai_stream_accepts_empty_tool_arguments(arguments):
+    calls = await _stream_tool_calls([
+        [{"index": 0, "id": "empty", "function": {"name": "hangup_call", "arguments": arguments}}],
+    ])
+
+    assert [(call["id"], call["parameters"]) for call in calls] == [("empty", {})]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", ["{", "[]", "false", 123, [1]])
+async def test_openai_stream_rejects_malformed_arguments_without_dropping_valid_sibling(arguments):
+    calls = await _stream_tool_calls([
+        [{"index": 0, "id": "bad", "function": {"name": "hangup_call", "arguments": arguments}},
+         {"index": 1, "id": "good", "function": {"name": "lookup", "arguments": '{"ext":'}}],
+        [{"index": 1, "function": {"arguments": '"100"}'}}],
+    ])
+
+    assert [(call["id"], call["parameters"]) for call in calls] == [("good", {"ext": "100"})]
+
+
+@pytest.mark.asyncio
+async def test_openai_stream_rejected_call_preserves_tool_attempt():
+    app_config = _build_app_config()
+    provider_config = OpenAIProviderConfig(**app_config.providers["openai"])
+    events = [{"choices": [{"delta": {"tool_calls": [
+        {"index": 0, "id": "bad", "function": {"name": "hangup_call", "arguments": "{"}}
+    ]}, "finish_reason": "stop"}]}]
+    adapter = OpenAILLMAdapter(
+        "openai_llm", app_config, provider_config, {"use_realtime": False},
+        session_factory=lambda: _FakeStreamingSession(_SSEStream(events)),
+    )
+    await adapter.start()
+
+    assert [chunk async for chunk in adapter.generate_stream("call-1", "hello", {}, {})] == []
+    assert adapter._pending_tool_calls_by_call["call-1"] == []
+    assert adapter._finish_reason_by_call["call-1"] == "tool_calls"
+
+
+@pytest.mark.asyncio
+async def test_rejected_structured_stream_does_not_promote_compatibility_text_to_tool():
+    app_config = _build_app_config()
+    provider_config = OpenAIProviderConfig(**app_config.providers["openai"])
+    literal = 'blind_transfer{"destination":"jd"}'
+    events = [{"choices": [{"delta": {
+        "content": literal,
+        "tool_calls": [{"index": 0, "id": "bad", "function": {
+            "name": "blind_transfer", "arguments": "{",
+        }}],
+    }, "finish_reason": "tool_calls"}]}]
+    adapter = OpenAILLMAdapter(
+        "openai_llm", app_config, provider_config,
+        {"use_realtime": False, "tools": ["blind_transfer"]},
+        session_factory=lambda: _FakeStreamingSession(_SSEStream(events)),
+    )
+    _bind_realistic_tool(adapter)
+    await adapter.start()
+
+    chunks = [chunk async for chunk in adapter.generate_stream("call-1", "hello", {}, {})]
+
+    assert chunks == []
+    assert adapter._pending_tool_calls_by_call["call-1"] == []
+    assert adapter._finish_reason_by_call["call-1"] == "tool_calls"
+
+
+@pytest.mark.asyncio
 async def test_openai_llm_stream_keeps_two_tool_calls_without_index_apart():
     calls = await _stream_tool_calls([
         [{"id": "call_a", "type": "function", "function": {"name": "hangup_call", "arguments": ""}}],

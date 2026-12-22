@@ -4,6 +4,8 @@ This maintained 7.x line reviews upstream changes for corrections to existing fu
 
 Review checkpoint: `hkjarral/AVA-AI-Voice-Agent-for-Asterisk` `701136f5e08b292f16c58dd58a2ff88696bd9e85` (2026-12-17). New upstream commits require a new review.
 
+Post-checkpoint selections for v7.9.0: [`47b09f80`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/47b09f80) contributes only the OpenAI tool-argument parsing and rejection behavior, not the 8.x pipeline refactor. [`3d2ebe5b`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/3d2ebe5b) contributes only the Admin Google Auth 2.63.5 floor; its unrelated FastAPI and frontend changes remain unselected. Upstream Gemini 4 Live and Gemini Live 1 model updates were already adapted in v7.8.6. Gemini Helium is not yet in upstream Ava's catalog and does not support the Live API; it requires a separate modular-LLM compatibility review rather than insertion into the voice-agent Live picker.
+
 | Upstream | Change | 7.x disposition |
 | --- | --- | --- |
 | [`b08dab36`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/b08dab36) | release: AVA 8.0.0 (#968) | Excluded: 8.0 release |

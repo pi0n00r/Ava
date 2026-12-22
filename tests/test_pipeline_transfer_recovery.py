@@ -530,7 +530,7 @@ class _PromiseOnlyLLM(LLMComponent):
         return self.recovered
 
 
-async def _run_turn(monkeypatch, llm, caller_text, *, verified=True, stt_adapter=None, stt_options=None):
+async def _run_turn(monkeypatch, llm, caller_text, *, verified=True, stt_adapter=None, stt_options=None, turn_finished=None):
     engine = Engine(
         AppConfig(
             default_provider="local",
@@ -556,6 +556,14 @@ async def _run_turn(monkeypatch, llm, caller_text, *, verified=True, stt_adapter
         ),
     )
     engine.ari_client.set_channel_var = AsyncMock(return_value=True)
+    if turn_finished is not None:
+        original_stop_model_wait = engine._stop_pipeline_model_wait
+
+        async def stop_model_wait(call_id, owned_task):
+            await original_stop_model_wait(call_id, owned_task)
+            turn_finished.set()
+
+        monkeypatch.setattr(engine, "_stop_pipeline_model_wait", stop_model_wait)
     session = CallSession(call_id="call-recovery", caller_channel_id="call-recovery")
     session.pipeline_name = "p"
     session.context_name = "ctx"
@@ -684,6 +692,40 @@ class _StreamingPromiseOnlyLLM(_PromiseOnlyLLM):
         self._pending_tool_calls_by_call[call_id] = []
         self._finish_reason_by_call[call_id] = "stop"
         yield self.reply
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_returns_tool", [False, True])
+async def test_rejected_stream_retry_cannot_dispatch_a_second_tool(monkeypatch, retry_returns_tool):
+    class RejectedStreamLLM(_StreamingPromiseOnlyLLM):
+        async def generate_stream(self, call_id, transcript, context, options):
+            self._pending_tool_calls_by_call[call_id] = []
+            self._finish_reason_by_call[call_id] = "tool_calls"
+            if False:
+                yield ""
+
+        async def generate(self, call_id, transcript, context, options):
+            self.generated += 1
+            self.retry_options = options
+            self.done.set()
+            return LLMResponse(
+                text=SHORT_REPLY,
+                tool_calls=[{"name": "blind_transfer", "parameters": {"destination": "sales"}}]
+                if retry_returns_tool else [],
+                metadata={"finish_reason": "stop"},
+            )
+
+    llm = RejectedStreamLLM([_blind("sales")])
+    turn_finished = asyncio.Event()
+    engine, session, tool = await _run_turn(monkeypatch, llm, ASK, turn_finished=turn_finished)
+    try:
+        await asyncio.wait_for(turn_finished.wait(), timeout=2)
+        assert llm.retry_options["tools"] == []
+        assert llm.retry_options["tools_enabled"] is False
+        assert llm.recovery_requests == []
+        assert tool.calls == []
+    finally:
+        await engine._cleanup_call(session.call_id)
 
 
 @pytest.mark.asyncio
@@ -1573,6 +1615,7 @@ async def test_dropped_serial_tool_entry_cannot_authorize_recovery(monkeypatch):
     await adapter.start()
     response = await adapter.generate("c", ASK, {}, {"tools": TOOLS})
     assert response.tool_calls == [] and response.metadata["had_tool_calls"] is True
+    assert response.metadata["rejected_tool_calls"] is True
 
     class OriginalToolEntry(_PromiseOnlyLLM):
         async def generate(self, *args):
@@ -1583,6 +1626,41 @@ async def test_dropped_serial_tool_entry_cannot_authorize_recovery(monkeypatch):
     try:
         await asyncio.sleep(0.1)
         assert llm.recovery_requests == [] and tool.calls == []
+        assert not any(message["role"] == "assistant" for message in session.conversation_history)
+    finally:
+        await engine._cleanup_call(session.call_id)
+
+
+@pytest.mark.asyncio
+async def test_hangup_retry_does_not_speak_rejected_tool_text(monkeypatch):
+    class RejectedHangupRetry(_PromiseOnlyLLM):
+        component_key = "ollama_llm"
+
+        async def generate(self, call_id, transcript, context, options):
+            self.generated += 1
+            if self.generated == 1:
+                return LLMResponse(
+                    text="", tool_calls=[{"name": "hangup_call", "parameters": {}}],
+                    metadata={"finish_reason": "tool_calls"},
+                )
+            self.retry_options = options
+            self.done.set()
+            return LLMResponse(
+                text="Goodbye", tool_calls=[],
+                metadata={"finish_reason": "stop", "rejected_tool_calls": True},
+            )
+
+    llm = RejectedHangupRetry([])
+    turn_finished = asyncio.Event()
+    engine, session, tool = await _run_turn(
+        monkeypatch, llm, "What are your opening hours?", turn_finished=turn_finished,
+    )
+    try:
+        await asyncio.wait_for(turn_finished.wait(), timeout=2)
+        assert llm.retry_options["tools"] == []
+        assert llm.retry_options["tools_enabled"] is False
+        assert not any(message["role"] == "assistant" for message in session.conversation_history)
+        assert tool.calls == []
     finally:
         await engine._cleanup_call(session.call_id)
 

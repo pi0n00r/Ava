@@ -21830,6 +21830,7 @@ class Engine:
                     tool_calls = []
                     _streaming_handled = False  # Set True when streaming overlap played audio + recorded history
                     _stream_retry = False
+                    rejected_stream_tool = False
                     from src.tools.parser import StreamingMarkupFilter, StreamingSentenceBuffer, extract_text_without_tools
                     from src.tools.registry import ToolRegistry
                     spoken_tool_names = {str(n) for n in ((llm_options or {}).get("tools") or [])}
@@ -22297,6 +22298,9 @@ class Engine:
                                 tools_cfg = (
                                     self._tool_config_for_session(session).get("tools") or {}
                                 )
+                                finish_reason = getattr(
+                                    pipeline.llm_adapter, "_finish_reason_by_call", {}
+                                ).pop(call_id, None)
                                 recovery = await self._pipeline_transfer_recovery(
                                     call_id=call_id,
                                     session=session,
@@ -22305,9 +22309,7 @@ class Engine:
                                     context_for_llm=context_for_llm,
                                     llm_options=llm_options,
                                     response_text=response_text,
-                                    finish_reason=getattr(
-                                        pipeline.llm_adapter, "_finish_reason_by_call", {}
-                                    ).pop(call_id, None),
+                                    finish_reason=finish_reason,
                                     newer_input=newer_input,
                                 ) if queued_speech_generation is not None and queued_transcript_generation is not None else None
                                 if recovery and (recovery.get("tool_call") or recovery.get("clarify")):
@@ -22362,7 +22364,7 @@ class Engine:
                                     return
                                 elif recovery and recovery.get("stale"):
                                     return
-                                elif self._is_pipeline_farewell_without_tool(
+                                elif finish_reason != "tool_calls" and self._is_pipeline_farewell_without_tool(
                                     transcript_text,
                                     response_text,
                                     resolve_hangup_policy(tools_cfg),
@@ -22396,6 +22398,9 @@ class Engine:
                                     tools=[tc.get("name") for tc in tool_calls],
                                 )
                             else:
+                                rejected_stream_tool = getattr(
+                                    pipeline.llm_adapter, "_finish_reason_by_call", {}
+                                ).pop(call_id, None) == "tool_calls"
                                 # No text and no tools — fall through to serial path
                                 logger.info(
                                     "Pipeline streaming produced no text; falling to serial path",
@@ -22412,7 +22417,8 @@ class Engine:
                                 call_id,
                                 transcript_text,
                                 context_for_llm,  # Include conversation history
-                                llm_options,  # Use context-injected options (includes system_prompt)
+                                {**(llm_options or {}), "tools": [], "tools_enabled": False}
+                                if rejected_stream_tool else llm_options,
                             )
                         except Exception:
                             logger.debug("LLM generate failed", call_id=call_id, exc_info=True)
@@ -22427,13 +22433,17 @@ class Engine:
                         if isinstance(llm_result, LLMResponse):
                             response_text = (llm_result.text or "").strip()
                             tool_calls = llm_result.tool_calls
+                            if (llm_result.metadata or {}).get("rejected_tool_calls"):
+                                response_text = ""
                         else:
                             response_text = (str(llm_result) or "").strip()
                             tool_calls = []
+                        if rejected_stream_tool and tool_calls:
+                            return
                         if _stream_retry and response_text:
                             response_text = clean_stream_reply(response_text)
 
-                        if response_text and not tool_calls and isinstance(llm_result, LLMResponse):
+                        if response_text and not tool_calls and not rejected_stream_tool and isinstance(llm_result, LLMResponse):
                             recovery = await self._pipeline_transfer_recovery(
                                 call_id=call_id,
                                 session=session,
@@ -22577,6 +22587,8 @@ class Engine:
                                 if isinstance(llm_result_retry, LLMResponse):
                                     response_text = (llm_result_retry.text or "").strip()
                                     tool_calls = llm_result_retry.tool_calls or []
+                                    if (llm_result_retry.metadata or {}).get("rejected_tool_calls"):
+                                        response_text = ""
                                 else:
                                     response_text = (str(llm_result_retry) or "").strip()
                                     tool_calls = []
@@ -22791,7 +22803,7 @@ class Engine:
                                 except Exception:
                                     logger.error("Pipeline playback exception", call_id=call_id, exc_info=True)
 
-                    if response_text and not tool_calls:
+                    if response_text and not tool_calls and not rejected_stream_tool:
                         tools_cfg = (
                             self._tool_config_for_session(session).get("tools") or {}
                         )
