@@ -2,7 +2,21 @@
 
 This maintained 7.x line reviews upstream changes for corrections to existing functionality. It does not import a new provider or the 8.x migration merely because upstream changed its major version.
 
-Review checkpoint: `hkjarral/AVA-AI-Voice-Agent-for-Asterisk` `701136f5e08b292f16c58dd58a2ff88696bd9e85` (2026-12-17). New upstream commits require a new review.
+Selected-fix integration checkpoint: upstream **v8.0.3**, `feeda17af4f0a6fd83299c650e1a45323985e051` (2026-12-22). Ava v7.9.0 integrates the selected corrections below. This is a selective 7.x integration, not an ancestry merge or a claim that every upstream change is included. Older partial/pending items remain explicit. Later upstream commits require a new review.
+
+## v8.0.3 checkpoint selections
+
+| Upstream change | Disposition in v7.9.0 |
+| --- | --- |
+| #1053 `5e4ad7cf` | Adapted external-containerd procfs socket-table fallback: one bounded read-only nonrecursive retry, preserving identity verification and the fork's stdin source bootstrap. Prepare-for-8 mount ordering is excluded with that unselected migration. |
+| #1054 `b5682f80` | Adapted interrupted playback-drain cancellation: stream cancellation returns false; cancellation of the waiting call task still propagates. Full 8.x continuation/watchdog ownership rewrite remains pending. Credit: Oliver Maller and Haider Jarral. |
+| #1055 `368cb864` | Deferred 8.x selected-pipeline readiness/UI architecture; no equivalent implementation or acceptance claimed. |
+| #1056 `d893b4d4` | Optional CPU recovery excluded; GPU behaviour is unchanged and no CPU fallback is enabled. |
+| #1057 `3d2ebe5b` | Google Auth floor already selected. FastAPI/OpenTelemetry dependency-set migration remains unselected pending compatibility tests. |
+| #1059 `b83e3806` | Frontend dependency-set update deferred; version parity alone is not a functional correction. |
+| #1064 `47b09f80` | Tool-argument parsing/rejection already adapted. Model-name request refusals and forced reasoning overrides removed by operator direction; explicit reasoning settings remain intact. No model allowlist added. Context tool policy is not changed by this checkpoint. |
+| #1065 `feeda17a` | Buildx and Compose both pin and verify compiled `golang.org/x/net` v0.64.0. Upstream 8.x release metadata excluded. |
+
 
 Post-checkpoint selections for v7.9.0: [`47b09f80`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/47b09f80) contributes only the OpenAI tool-argument parsing and rejection behavior, not the 8.x pipeline refactor. [`3d2ebe5b`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/3d2ebe5b) contributes only the Admin Google Auth 2.63.5 floor; its unrelated FastAPI and frontend changes remain unselected. Upstream Gemini 4 Live and Gemini Live 1 model updates were already adapted in v7.8.6. Gemini Helium is not yet in upstream Ava's catalog and does not support the Live API; it requires a separate modular-LLM compatibility review rather than insertion into the voice-agent Live picker.
 

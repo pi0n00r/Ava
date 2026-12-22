@@ -934,3 +934,26 @@ async def test_speech_retry_respects_native_retirement(monkeypatch, host, day, m
     with pytest.raises(RuntimeError, match="OpenAI TTS request failed"):
         _ = [chunk async for chunk in adapter.synthesize("test", "Hello", {})]
     assert [(r["url"], r["json"]["model"]) for r in session.requests] == [(url, m) for m in models]
+
+
+@pytest.mark.parametrize("model,endpoint,effort", [
+    ("gpt-6.2-example", "https://api.openai.com/v1", "none"),
+    ("gpt-6-luna", "https://api.openai.com/v1", "low"),
+    ("gpt-6-luna", "https://api.openai.com/v1", "none"),
+    ("custom-compatible-model", "http://localhost:8080/v1", "none"),
+    ("custom-model", "http://localhost:8080/v1", None),
+])
+def test_chat_payload_preserves_explicit_reasoning_without_model_refusals(model, endpoint, effort):
+    config = _build_app_config()
+    adapter = OpenAILLMAdapter("openai_llm", config,
+        OpenAIProviderConfig(**config.providers["openai"]), {})
+    options = {"chat_model": model, "chat_base_url": endpoint,
+               "tools": ["blind_transfer"]}
+    if effort is not None:
+        options["reasoning_effort"] = effort
+    payload = adapter._build_chat_payload("hello", {}, options)
+    assert payload["model"] == model
+    if effort is None:
+        assert "reasoning_effort" not in payload
+    else:
+        assert payload["reasoning_effort"] == effort

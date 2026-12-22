@@ -53,6 +53,16 @@ Not every inherited provider, optional integration, sample, or UI path is
 qualified by the maintainers. Validate the intended provider and call path
 before deployment.
 
+## v7.9.0 upstream checkpoint
+
+The v7.9.0 maintenance source integrates selected fixes through upstream
+**v8.0.3** (`feeda17af4f0a6fd83299c650e1a45323985e051`): interrupted
+playback-drain recovery, bounded Docker storage-preflight recovery, and verified
+Docker plugin dependency pins. Explicit reasoning settings are preserved.
+See the [selection and exclusions](docs/UPSTREAM_FIX_TRACKING.md) and
+[release notes](docs/releases/v7.9.0.md). This does not enable CPU fallback or
+claim all 8.x features, live-call qualification, or a production upgrade.
+
 ## Docker quick start
 
 The supported public package has two profiles built from the same images:

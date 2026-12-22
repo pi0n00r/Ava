@@ -3650,3 +3650,9 @@ Version 4.1 introduces **unified tool calling architecture** enabling AI agents 
 [4.5.1]: https://github.com/hkjarral/Asterisk-AI-Voice-Agent/releases/tag/v4.5.1
 [4.5.0]: https://github.com/hkjarral/Asterisk-AI-Voice-Agent/releases/tag/v4.5.0
 [4.0.0]: https://github.com/hkjarral/Asterisk-AI-Voice-Agent/releases/tag/v4.0.0
+
+## v7.9.0 checkpoint completion — 2026-12-22
+
+Selected upstream v8.0.3 interrupted-drain and scoped procfs-recovery fixes,
+Buildx/Compose x/net v0.64.0 checks, and preservation of explicit reasoning
+settings. See docs/UPSTREAM_FIX_TRACKING.md for deferred/excluded work.
