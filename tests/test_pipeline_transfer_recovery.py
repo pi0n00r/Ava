@@ -687,6 +687,40 @@ class _StreamingPromiseOnlyLLM(_PromiseOnlyLLM):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("retry_returns_tool", [False, True])
+async def test_rejected_stream_retry_cannot_dispatch_a_second_tool(monkeypatch, retry_returns_tool):
+    class RejectedStreamLLM(_StreamingPromiseOnlyLLM):
+        async def generate_stream(self, call_id, transcript, context, options):
+            self._pending_tool_calls_by_call[call_id] = []
+            self._finish_reason_by_call[call_id] = "tool_calls"
+            if False:
+                yield ""
+
+        async def generate(self, call_id, transcript, context, options):
+            self.generated += 1
+            self.retry_options = options
+            self.done.set()
+            return LLMResponse(
+                text=SHORT_REPLY,
+                tool_calls=[{"name": "blind_transfer", "parameters": {"destination": "sales"}}]
+                if retry_returns_tool else [],
+                metadata={"finish_reason": "stop"},
+            )
+
+    llm = RejectedStreamLLM([_blind("sales")])
+    engine, session, tool = await _run_turn(monkeypatch, llm, ASK)
+    try:
+        await asyncio.wait_for(llm.done.wait(), timeout=2)
+        await asyncio.sleep(0.1)
+        assert llm.retry_options["tools"] == []
+        assert llm.retry_options["tools_enabled"] is False
+        assert llm.recovery_requests == []
+        assert tool.calls == []
+    finally:
+        await engine._cleanup_call(session.call_id)
+
+
+@pytest.mark.asyncio
 async def test_streamed_turn_executes_the_recovered_transfer_without_replaying_the_reply(monkeypatch):
     llm = _StreamingPromiseOnlyLLM([_blind("sales")])
     engine, session, tool = await _run_turn(monkeypatch, llm, "Can I talk to sales please")
