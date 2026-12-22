@@ -1624,6 +1624,38 @@ async def test_dropped_serial_tool_entry_cannot_authorize_recovery(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_hangup_retry_does_not_speak_rejected_tool_text(monkeypatch):
+    class RejectedHangupRetry(_PromiseOnlyLLM):
+        component_key = "ollama_llm"
+
+        async def generate(self, call_id, transcript, context, options):
+            self.generated += 1
+            if self.generated == 1:
+                return LLMResponse(
+                    text="", tool_calls=[{"name": "hangup_call", "parameters": {}}],
+                    metadata={"finish_reason": "tool_calls"},
+                )
+            self.retry_options = options
+            self.done.set()
+            return LLMResponse(
+                text="Goodbye", tool_calls=[],
+                metadata={"finish_reason": "stop", "rejected_tool_calls": True},
+            )
+
+    llm = RejectedHangupRetry([])
+    engine, session, tool = await _run_turn(monkeypatch, llm, "What are your opening hours?")
+    try:
+        await asyncio.wait_for(llm.done.wait(), timeout=2)
+        await asyncio.sleep(0.1)
+        assert llm.retry_options["tools"] == []
+        assert llm.retry_options["tools_enabled"] is False
+        assert not any(message["role"] == "assistant" for message in session.conversation_history)
+        assert tool.calls == []
+    finally:
+        await engine._cleanup_call(session.call_id)
+
+
+@pytest.mark.asyncio
 async def test_timeout_after_a_tool_delta_clears_recovery_finish_reason():
     class TimeoutAfterTool(_SSEStream):
         async def __anext__(self):

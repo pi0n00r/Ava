@@ -996,6 +996,7 @@ class OpenAILLMAdapter(LLMComponent):
             if (
                 _buffering_compatibility
                 and tool_schemas
+                and not _tool_call_accum
                 and not self._pending_tool_calls_by_call[call_id]
             ):
                 buffered_text = "".join(_buffered_content)

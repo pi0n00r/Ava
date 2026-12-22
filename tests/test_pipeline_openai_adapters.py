@@ -691,6 +691,32 @@ async def test_openai_stream_rejected_call_preserves_tool_attempt():
 
 
 @pytest.mark.asyncio
+async def test_rejected_structured_stream_does_not_promote_compatibility_text_to_tool():
+    app_config = _build_app_config()
+    provider_config = OpenAIProviderConfig(**app_config.providers["openai"])
+    literal = 'blind_transfer{"destination":"jd"}'
+    events = [{"choices": [{"delta": {
+        "content": literal,
+        "tool_calls": [{"index": 0, "id": "bad", "function": {
+            "name": "blind_transfer", "arguments": "{",
+        }}],
+    }, "finish_reason": "tool_calls"}]}]
+    adapter = OpenAILLMAdapter(
+        "openai_llm", app_config, provider_config,
+        {"use_realtime": False, "tools": ["blind_transfer"]},
+        session_factory=lambda: _FakeStreamingSession(_SSEStream(events)),
+    )
+    _bind_realistic_tool(adapter)
+    await adapter.start()
+
+    chunks = [chunk async for chunk in adapter.generate_stream("call-1", "hello", {}, {})]
+
+    assert chunks == []
+    assert adapter._pending_tool_calls_by_call["call-1"] == []
+    assert adapter._finish_reason_by_call["call-1"] == "tool_calls"
+
+
+@pytest.mark.asyncio
 async def test_openai_llm_stream_keeps_two_tool_calls_without_index_apart():
     calls = await _stream_tool_calls([
         [{"id": "call_a", "type": "function", "function": {"name": "hangup_call", "arguments": ""}}],

@@ -22587,6 +22587,8 @@ class Engine:
                                 if isinstance(llm_result_retry, LLMResponse):
                                     response_text = (llm_result_retry.text or "").strip()
                                     tool_calls = llm_result_retry.tool_calls or []
+                                    if (llm_result_retry.metadata or {}).get("rejected_tool_calls"):
+                                        response_text = ""
                                 else:
                                     response_text = (str(llm_result_retry) or "").strip()
                                     tool_calls = []
