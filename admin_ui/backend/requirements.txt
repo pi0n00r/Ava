@@ -3,6 +3,9 @@
 # AI-NOTICE:Project=Ava
 # AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
 
+# Python 3.13+ removed stdlib audioop; keep the same codec API and 3.11 runtime.
+audioop-lts==0.3.1; python_version >= "3.13"
+
 fastapi==0.162.0
 # FastAPI 0.162 telemetry requires the pre-1.46 positional logger API.
 opentelemetry-api==1.45.3
