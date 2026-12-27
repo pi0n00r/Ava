@@ -3,7 +3,7 @@
 # AI-NOTICE:Project=Ava
 # AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
 
-# Python 3.13+ removed stdlib audioop; keep the same codec API and 3.11 runtime.
+# Python 3.13+ removed stdlib audioop; production stays on Python 3.11.
 audioop-lts==0.3.1; python_version >= "3.13"
 
 websockets==17.4
@@ -19,8 +19,8 @@ kokoro==0.9.4
 torch==2.13.0
 # TorchAudio 2.11.0 has official CPU and CUDA 12.6 wheels.
 torchaudio==2.11.0
-transformers==5.27.1
-huggingface-hub==2.8.0
+transformers==5.10.1
+huggingface-hub==1.27.0
 # MeloTTS pins librosa before it added SoXR.
 soxr==1.2.0
 # Note: numpy is used by both Piper TTS and Kroko/Sherpa STT (PCM16→float32 conversion)

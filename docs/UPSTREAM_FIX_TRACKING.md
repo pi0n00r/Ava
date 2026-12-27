@@ -80,7 +80,7 @@ Upstream v8.0.3 is `feeda17af4f0a6fd83299c650e1a45323985e051`; v8.0.4 is `76c516
 | `cfda2d84` direct-question hangup guard | Adapted to the 7.x pipeline: direct questions under normal policy cannot trigger an unsupported hangup; existing caller-end markers remain authoritative. |
 | `3e06a2e3` ElevenLabs wizard origin | Adapted: agent ID becomes a final segment on the fixed provider origin, with redirects declined. |
 | `18f3b8be` Admin labels | MCP disabled-server status is already separate in the 7.x page. Adapted the Faster Whisper menu to retain an unlisted running or pending model; 7.x UI tests and typecheck pass. |
-| `0e47a60f` Local AI dependency compatibility | Adapted: CPU/CUDA requirements and MeloTTS preparation. |
+| `0e47a60f` Local AI dependency compatibility | Deferred: CPU/CUDA dependency upgrades and MeloTTS preparation require a new GPU base build; the 3.11 GPU overlay remains on its prior dependency set. |
 | `e36064de` MCP forms, mixed speak-field blocks, keypad activity, recovery cap | Partial: no-input recovery cap and MCP form-save stale-setting protection adapted. Mixed speak-field handling and keypad activity need separate 7.x runtime qualification. |
 | `d5da7c11` patched CSS selector parser | Adapted: the 7.x Admin dependency tree resolved the vulnerable 7.1.6 parser through Tailwind; override and lock now resolve only 7.1.8. Fresh install and frontend build pass. |
 | `d95defa8` MCP/messaging dependency versions | Deferred until the 7.x client integrations are tested against the newer pins; version parity alone is not a backport. |
