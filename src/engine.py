@@ -134,6 +134,7 @@ from src.tools.telephony.hangup_policy import (
     resolve_hangup_policy,
     text_contains_end_call_intent,
     text_is_short_polite_closing,
+    text_is_explicit_question,
     normalize_marker_list,
 )
 from src.tools.runtime_config import ToolConfigPolicyError
@@ -22544,7 +22545,13 @@ class Engine:
                         else:
                             hangup_guardrail_enabled = bool(guardrail_cfg)
 
-                    if hangup_guardrail_enabled and tool_calls and any(tc.get("name") == "hangup_call" for tc in tool_calls):
+                    # A direct caller question warrants a reply under normal policy.
+                    question_guard = (
+                        effective_mode == "normal"
+                        and guardrail_cfg is None
+                        and text_is_explicit_question(transcript_text)
+                    )
+                    if (hangup_guardrail_enabled or question_guard) and tool_calls and any(tc.get("name") == "hangup_call" for tc in tool_calls):
                         normalized_user_text = re.sub(r"\s+", " ", (transcript_text or "").strip().lower())
                         end_markers = (hangup_policy.get("markers") or {}).get("end_call", [])
                         end_markers_source = "global_hangup_policy"
@@ -22593,6 +22600,9 @@ class Engine:
                                     context_for_llm,
                                     llm_options_no_tools,
                                 )
+                                # The tools-disabled retry still belongs to the
+                                # original caller turn. New speech or a queued
+                                # transcript retires it before history or TTS.
                                 if not self._pipeline_output_allowed(
                                     call_id, session, stage="post-llm-retry"
                                 ):
