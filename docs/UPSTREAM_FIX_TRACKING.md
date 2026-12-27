@@ -67,3 +67,24 @@ Post-checkpoint selections for v7.9.0: [`47b09f80`](https://github.com/hkjarral/
 | [`701136f5`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/701136f5) | Support Gemini Live 1 and Deepgram managed Luna and Terra in Admin and runtime (#1046) | Adapted: Gemini Live 1 and Deepgram managed models |
 
 "Adapted" means the relevant behavior was reworked for this fork. "Partial" and "Pending" identify upstream fixes that still need a separate 7.x design and test. Release notes describe only the selected behavior.
+
+## v8.0.4 delta review for the 7.x line
+
+Upstream v8.0.3 is `feeda17af4f0a6fd83299c650e1a45323985e051`; v8.0.4 is `76c51693015c976acbc6050071b168e5d742c7eb`. The 7.x fork does not adopt the upstream version number or the 8.x architecture. This review records selected behavior, not a claim of full v8.0.4 equivalence.
+
+| Upstream change | 7.x disposition |
+| --- | --- |
+| `37d7181d` audio frame/resampler performance | Adapted: guarded per-frame debug formatting and bandlimited resampler equivalence. |
+| `183ab115` pipeline status freshness/dependency set | Deferred: 7.x uses a different status hub and shorter SSE hook; the 8.x clock-generation protocol does not apply as a patch. Requires its own 7.x status contract and frontend tests. |
+| `77750259` service probes and media access | Adapted: validated Admin destinations, pinned requests, shared-media ownership checks, pipeline media guards, and legacy local-media leaf access through a directory descriptor. Existing signed remote-media handling remains in place. |
+| `cfda2d84` direct-question hangup guard | Adapted to the 7.x pipeline: direct questions under normal policy cannot trigger an unsupported hangup; existing caller-end markers remain authoritative. |
+| `3e06a2e3` ElevenLabs wizard origin | Adapted: agent ID becomes a final segment on the fixed provider origin, with redirects declined. |
+| `18f3b8be` Admin labels | MCP disabled-server status is already separate in the 7.x page. Unlisted Faster Whisper model choice remains pending a 7.x UI test. |
+| `0e47a60f` Local AI dependency compatibility | Adapted: CPU/CUDA requirements and MeloTTS preparation. |
+| `e36064de` MCP forms, mixed speak-field blocks, keypad activity, recovery cap | Partial: no-input recovery cap adapted. MCP form-save semantics, mixed speak-field handling and keypad activity need separate 7.x UI/runtime qualification. |
+| `d5da7c11` patched CSS selector parser | Deferred pending a verified 7.x dependency path and affected Admin behavior. |
+| `d95defa8` MCP/messaging dependency versions | Deferred until the 7.x client integrations are tested against the newer pins; version parity alone is not a backport. |
+| `5ffc2659` duplicate farewell after a spoken closing | Pending: upstream fix depends on its streaming completion/continuation ownership rewrite. Port the behavior with 7.x playback and call-lifecycle tests before release; do not cherry-pick the 8.x control flow. |
+| `76c51693` v8.0.4 release metadata | Excluded from the 7.x line. |
+
+Python 3.13+ audio compatibility is a separate change: `audioop-lts==0.3.1` supplies the removed standard-library `audioop` API only on newer Python. Both Python 3.11 and 3.14 passed the same 41 audio codec/resampler tests. The production Dockerfile remains on Python 3.11.
