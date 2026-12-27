@@ -204,7 +204,7 @@ const ProvidersPage: React.FC = () => {
         try {
             const normalized = normalizeProviderCapabilities(newConfig);
             const sanitized = sanitizeConfigForSave(normalized);
-            await axios.post('/api/config/yaml', { content: yaml.dump(sanitized) });
+            await axios.post('/api/config/yaml', { content: yaml.dump(sanitized), form_save: true });
             setConfig(sanitized);
             await refetch();
             return true;

@@ -66,6 +66,8 @@ const MCPPage = () => {
     const [editing, setEditing] = useState(false);
     const [serverForm, setServerForm] = useState<ServerForm | null>(null);
     const [testRunning, setTestRunning] = useState<Record<string, boolean>>({});
+    const [mcpSwitchedOn, setMcpSwitchedOn] = useState(false);
+    const [mcpServersSwitchedOn, setMcpServersSwitchedOn] = useState<string[]>([]);
 
     useEffect(() => {
         fetchAll();
@@ -77,6 +79,8 @@ const MCPPage = () => {
             const r = await loadConfigYaml(force);
             setConfig(r.config);
             setYamlError(r.yamlError);
+            setMcpSwitchedOn(false);
+            setMcpServersSwitchedOn([]);
         } catch (err) {
             console.error('Failed to load config', err);
             setYamlError(null);
@@ -106,7 +110,14 @@ const MCPPage = () => {
         setSaving(true);
         try {
             const sanitized = sanitizeConfigForSave(config);
-            await axios.post('/api/config/yaml', { content: yaml.dump(sanitized) });
+            await axios.post('/api/config/yaml', {
+                content: yaml.dump(sanitized),
+                form_save: true,
+                mcp_switched_on: mcpSwitchedOn,
+                mcp_servers_switched_on: mcpServersSwitchedOn,
+            });
+            setMcpSwitchedOn(false);
+            setMcpServersSwitchedOn([]);
             try {
                 setReloadingEngine(true);
                 const res = await axios.post('/api/system/containers/ai_engine/reload');
@@ -240,6 +251,11 @@ const MCPPage = () => {
             }
         }
 
+        if (serverForm.enabled && servers[id]?.enabled === false) {
+            setMcpServersSwitchedOn(previous => [...new Set([...previous, id])]);
+        } else if (serverForm.enabled && !servers[id]) {
+            setMcpServersSwitchedOn(previous => [...new Set([...previous, id])]);
+        }
         const nextServers = { ...servers };
         nextServers[id] = {
             enabled: !!serverForm.enabled,
@@ -358,7 +374,10 @@ const MCPPage = () => {
                                 type="checkbox"
                                 className="sr-only peer"
                                 checked={!!mcpConfig.enabled}
-                                onChange={(e) => updateMcp({ enabled: e.target.checked })}
+                                onChange={(e) => {
+                                    if (e.target.checked) setMcpSwitchedOn(true);
+                                    updateMcp({ enabled: e.target.checked });
+                                }}
                             />
                             <div className="w-11 h-6 bg-gray-600 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-primary rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-background after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary"></div>
                         </label>

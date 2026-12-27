@@ -90,7 +90,7 @@ const BargeInPage = () => {
         setSaving(true);
         try {
             const sanitized = sanitizeConfigForSave(config);
-            const response = await axios.post('/api/config/yaml', { content: yaml.dump(sanitized) });
+            const response = await axios.post('/api/config/yaml', { content: yaml.dump(sanitized), form_save: true });
             await refetch();
             if (response.data?.recommended_apply_method === 'hot_reload') {
                 toast.success('Barge-in configuration saved. Changes can be applied via hot-reload.');

@@ -184,7 +184,7 @@ const ToolsPage = () => {
         setSaving(true);
         try {
             const sanitized = sanitizeConfigForSave(nextConfig);
-            await axios.post('/api/config/yaml', { content: yaml.dump(sanitized) }, {
+            await axios.post('/api/config/yaml', { content: yaml.dump(sanitized), form_save: true }, {
                 headers: { Authorization: `Bearer ${token}` },
                 timeout: 30000  // 30 second timeout
             });
@@ -249,7 +249,7 @@ const ToolsPage = () => {
             const sanitized = sanitizeConfigForSave(snapshot);
             const content = yaml.dump(sanitized);
             requestStarted = true;
-            const saved = await axios.post('/api/config/yaml', { content }, {
+            const saved = await axios.post('/api/config/yaml', { content, form_save: true }, {
                 headers: { Authorization: `Bearer ${token}` }, timeout: 30000,
             });
             configSaved = true;
