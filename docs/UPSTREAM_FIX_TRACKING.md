@@ -79,7 +79,7 @@ Upstream v8.0.3 is `feeda17af4f0a6fd83299c650e1a45323985e051`; v8.0.4 is `76c516
 | `77750259` service probes and media access | Adapted: validated Admin destinations, pinned requests, shared-media ownership checks, pipeline media guards, and legacy local-media leaf access through a directory descriptor. Existing signed remote-media handling remains in place. |
 | `cfda2d84` direct-question hangup guard | Adapted to the 7.x pipeline: direct questions under normal policy cannot trigger an unsupported hangup; existing caller-end markers remain authoritative. |
 | `3e06a2e3` ElevenLabs wizard origin | Adapted: agent ID becomes a final segment on the fixed provider origin, with redirects declined. |
-| `18f3b8be` Admin labels | MCP disabled-server status is already separate in the 7.x page. Unlisted Faster Whisper model choice remains pending a 7.x UI test. |
+| `18f3b8be` Admin labels | MCP disabled-server status is already separate in the 7.x page. Adapted the Faster Whisper menu to retain an unlisted running or pending model; 7.x UI tests and typecheck pass. |
 | `0e47a60f` Local AI dependency compatibility | Adapted: CPU/CUDA requirements and MeloTTS preparation. |
 | `e36064de` MCP forms, mixed speak-field blocks, keypad activity, recovery cap | Partial: no-input recovery cap adapted. MCP form-save semantics, mixed speak-field handling and keypad activity need separate 7.x UI/runtime qualification. |
 | `d5da7c11` patched CSS selector parser | Deferred pending a verified 7.x dependency path and affected Admin behavior. |
