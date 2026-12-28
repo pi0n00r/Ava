@@ -2677,3 +2677,74 @@ async def test_interrupted_tool_speech_raises_turn_interruption_without_stopping
         await engine._stream_pipeline_tts_text(
             "call-tool", SimpleNamespace(), pipeline, "Available slots")
     manager.stop_streaming_playback.assert_awaited_once_with("call-tool", drain=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spoken,tool_farewell,playback_finished,expected_plays", [
+    ("Goodbye!", "Goodbye!", True, 1),
+    ("Goodbye!", "Goodbye!", False, 2),
+    ("I can send the details.", "Take care.", True, 2),
+])
+async def test_pipeline_hangup_reuses_only_confirmed_matching_spoken_closing(
+    monkeypatch, spoken, tool_farewell, playback_finished, expected_plays,
+):
+    """A completed normal disconnect does not speak its already heard closing twice."""
+    from src.core.models import CallSession
+    from src.tools.telephony.hangup import HangupCallTool
+
+    class ClosingLLM(LLMComponent):
+        async def generate(self, call_id, transcript, context, options):
+            return LLMResponse(
+                text=spoken,
+                tool_calls=[{"id": "closing", "name": "hangup_call",
+                             "parameters": {"farewell_message": tool_farewell}}],
+            )
+
+    engine = Engine(AppConfig(
+        default_provider="local", providers={"local": {"enabled": True}},
+        asterisk={"host": "127.0.0.1", "username": "u", "password": "p"},
+        llm={"initial_greeting": "", "prompt": "Help"},
+        pipelines={"closing": {}}, active_pipeline="closing",
+        audio_transport="audiosocket", downstream_mode="file",
+    ))
+    engine.pipeline_orchestrator._started = True
+    stt = _ResultStreamingStubSTT()
+    resolution = _StubResolution(
+        stt_adapter=stt, stt_options={"streaming": True, "chunk_ms": 80},
+        llm_adapter=ClosingLLM(),
+    )
+    monkeypatch.setattr(engine.pipeline_orchestrator, "get_pipeline", lambda *a, **k: resolution)
+    monkeypatch.setattr(engine.transport_orchestrator, "get_context_config", lambda *a, **k: SimpleNamespace(
+        prompt=None, greeting=None, tools=["hangup_call"],
+        in_call_http_tools={}, disable_global_in_call_tools=[],
+    ))
+    engine.playback_manager.play_audio = AsyncMock(return_value="spoken-playback")
+    engine.playback_manager.wait_for_playback_end = AsyncMock(return_value=playback_finished)
+    farewell_playback = AsyncMock(return_value=playback_finished)
+    monkeypatch.setattr(engine, "_play_pipeline_completion_farewell", farewell_playback)
+    engine.ari_client.set_channel_var = AsyncMock(return_value=True)
+    done = asyncio.Event()
+
+    async def terminate(*args, **kwargs):
+        done.set()
+        return True
+
+    monkeypatch.setattr(engine, "_terminate_call_after_audio", terminate)
+    session = CallSession(call_id=f"closing-{playback_finished}-{expected_plays}",
+                          caller_channel_id="caller")
+    session.pipeline_name = "closing"
+    session.context_name = "closing"
+    session.allowed_tools = ["hangup_call"]
+    registry = ToolRegistry.isolated()
+    registry.register_instance(HangupCallTool())
+    session.tool_runtime_registry = registry
+    await engine.session_store.upsert_call(session)
+    try:
+        await engine._ensure_pipeline_runner(session, forced=True)
+        await asyncio.wait_for(stt.started.wait(), timeout=2)
+        await stt.results.put("Goodbye.")
+        await asyncio.wait_for(done.wait(), timeout=5)
+        engine.playback_manager.play_audio.assert_awaited_once()
+        assert farewell_playback.await_count == expected_plays - 1
+    finally:
+        await engine._cleanup_call(session.call_id)

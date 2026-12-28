@@ -44,6 +44,20 @@ def test_media_ulaw_lookup_only_relaxes_extension_case(tmp_path, monkeypatch):
     assert outbound._read_media_ulaw("sound:ai-generated/promo") == b"lower"
 
 
+def test_media_reader_rejects_symlink_leaf(tmp_path, monkeypatch):
+    media = tmp_path / "media"
+    media.mkdir()
+    outside = tmp_path / "outside.ulaw"
+    outside.write_bytes(b"private")
+    (media / "Greeting.ulaw").symlink_to(outside)
+    monkeypatch.setattr(outbound, "_media_dir", lambda: str(media))
+
+    assert not outbound._media_uri_exists("sound:ai-generated/Greeting")
+    with pytest.raises(HTTPException) as exc:
+        outbound._read_media_ulaw("sound:ai-generated/Greeting")
+    assert exc.value.status_code == 404
+
+
 @pytest.mark.asyncio
 async def test_list_recordings_includes_uppercase_ulaw_suffix(tmp_path, monkeypatch):
     monkeypatch.setattr(outbound, "_media_dir", lambda: str(tmp_path))

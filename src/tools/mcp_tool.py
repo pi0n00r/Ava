@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from typing import Any, Dict, Optional
 
 import structlog
@@ -167,9 +168,31 @@ class MCPTool(Tool):
                 return rendered
 
         if self._behavior.speech_field:
-            picked = _pick_field(data_obj, self._behavior.speech_field)
-            if picked is not None:
-                return str(picked).strip()
+            sources = [result.get("structuredContent"), data_obj]
+            # One JSON text document may be split across MCP blocks. Prefer that
+            # document; otherwise accept a single complete JSON block beside
+            # plain text, but never select a field from ambiguous fragments.
+            try:
+                sources.append(json.loads(content_text))
+            except (ValueError, RecursionError):
+                parsed = []
+                ambiguous = False
+                for item in result.get("content", []) if isinstance(result.get("content"), list) else []:
+                    if not isinstance(item, dict) or item.get("type") != "text" or not isinstance(item.get("text"), str):
+                        continue
+                    text = item["text"]
+                    try:
+                        parsed.append(json.loads(text))
+                    except (ValueError, RecursionError):
+                        if "{" in text or "[" in text:
+                            ambiguous = True
+                            break
+                if not ambiguous and len(parsed) == 1:
+                    sources.extend(parsed)
+            for source in sources:
+                picked = _pick_field(source, self._behavior.speech_field) if isinstance(source, dict) else None
+                if picked is not None and not isinstance(picked, (dict, list)) and str(picked).strip():
+                    return str(picked).strip()
 
         if content_text:
             return content_text

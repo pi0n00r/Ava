@@ -67,3 +67,24 @@ Post-checkpoint selections for v7.9.0: [`47b09f80`](https://github.com/hkjarral/
 | [`701136f5`](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/commit/701136f5) | Support Gemini Live 1 and Deepgram managed Luna and Terra in Admin and runtime (#1046) | Adapted: Gemini Live 1 and Deepgram managed models |
 
 "Adapted" means the relevant behavior was reworked for this fork. "Partial" and "Pending" identify upstream fixes that still need a separate 7.x design and test. Release notes describe only the selected behavior.
+
+## v8.0.4 delta review for the 7.x line
+
+Upstream v8.0.3 is `feeda17af4f0a6fd83299c650e1a45323985e051`; v8.0.4 is `76c51693015c976acbc6050071b168e5d742c7eb`. The 7.x fork does not adopt the upstream version number or the 8.x architecture. This review records selected behavior, not a claim of full v8.0.4 equivalence.
+
+| Upstream change | 7.x disposition |
+| --- | --- |
+| `37d7181d` audio frame/resampler performance | Adapted: guarded per-frame debug formatting and bandlimited resampler equivalence. |
+| `183ab115` pipeline status freshness/dependency set | Adapted 7.x live-status freshness: a silent SSE stream now times out after 45 seconds and re-fetches via the existing poll path; frontend stream tests and typecheck pass. The upstream monotonic hub-generation protocol is excluded because 7.x has no matching server timing contract. Its dependency-set changes are excluded from this fix backport. |
+| `77750259` service probes and media access | Adapted: validated Admin destinations, pinned requests, shared-media ownership checks, pipeline media guards, and legacy local-media leaf access through a directory descriptor. Existing signed remote-media handling remains in place. |
+| `cfda2d84` direct-question hangup guard | Adapted to the 7.x pipeline: direct questions under normal policy cannot trigger an unsupported hangup; existing caller-end markers remain authoritative. |
+| `3e06a2e3` ElevenLabs wizard origin | Adapted: agent ID becomes a final segment on the fixed provider origin, with redirects declined. |
+| `18f3b8be` Admin labels | MCP disabled-server status is already separate in the 7.x page. Adapted the Faster Whisper menu to retain an unlisted running or pending model; 7.x UI tests and typecheck pass. |
+| `0e47a60f` Local AI dependency compatibility | Excluded from this 7.x fix backport: Transformers/Hub/CUDA changes and MeloTTS preparation would replace the GPU base and change model-loading behavior. The current 3.11 GPU overlay stays pinned; a separate image qualification is required if those dependencies are selected later. |
+| `e36064de` MCP forms, mixed speak-field blocks, keypad activity, recovery cap | Adapted the no-input recovery cap, MCP form-save stale-setting protection, and mixed JSON/plain-text speech-field extraction. Excluded the upstream pipeline keypad activity hook because the 7.x call path has no corresponding hook; existing transfer DTMF remains a separate behavior and is not claimed fixed by this row. |
+| `d5da7c11` patched CSS selector parser | Adapted: the 7.x Admin dependency tree resolved the vulnerable 7.1.6 parser through Tailwind; override and lock now resolve only 7.1.8. Fresh install and frontend build pass. |
+| `d95defa8` MCP/messaging dependency versions | Excluded from this fix backport: the commit changes SDK/client version pins and documentation but supplies no independent 7.x behavior fix. Existing 7.x integration pins remain; selecting new versions requires separate client compatibility tests. |
+| `5ffc2659` duplicate farewell after a spoken closing | Adapted to 7.x: reuse an already spoken closing only for a successful ordinary hangup when the text matches the closing policy and its file or stream completion is confirmed. An interrupted or non-closing reply retains dedicated farewell playback. The existing continuation path has the same receipt guard; 7.x lifecycle, stream and policy tests pass. No 8.x continuation ownership rewrite was imported. |
+| `76c51693` v8.0.4 release metadata | Excluded from the 7.x line. |
+
+Python 3.13+ audio compatibility is a separate change: `audioop-lts==0.3.1` supplies the removed standard-library `audioop` API only on newer Python. Both Python 3.11 and 3.14 passed the same 41 audio codec/resampler tests. The production Dockerfile remains on Python 3.11.

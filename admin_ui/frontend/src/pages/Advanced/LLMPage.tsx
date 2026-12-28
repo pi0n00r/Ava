@@ -105,7 +105,7 @@ const LLMPage = () => {
         try {
             const sanitized = sanitizeConfigForSave(config);
             const [yamlSave, envSave] = await Promise.allSettled([
-                axios.post('/api/config/yaml', { content: yaml.dump(sanitized) }),
+                axios.post('/api/config/yaml', { content: yaml.dump(sanitized), form_save: true }),
                 axios.post('/api/config/env', envStrings(env)),
             ]);
 

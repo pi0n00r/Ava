@@ -3,6 +3,9 @@
 # AI-NOTICE:Project=Ava
 # AI-NOTICE:Repository=https://github.com/pi0n00r/Ava
 
+# Python 3.13+ removed stdlib audioop; production stays on Python 3.11.
+audioop-lts==0.3.1; python_version >= "3.13"
+
 websockets==17.4
 vosk==0.3.45
 llama-cpp-python==0.3.38

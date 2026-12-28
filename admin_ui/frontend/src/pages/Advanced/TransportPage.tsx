@@ -293,6 +293,7 @@ const TransportPage = () => {
             const sanitized = sanitizeConfigForSave(config);
             const response = await axios.post('/api/config/yaml', {
                 content: yaml.dump(sanitized),
+                form_save: true,
             });
             const method = response.data?.recommended_apply_method || 'restart';
             setApplyMethod(method);

@@ -314,6 +314,28 @@ def text_contains_marker(text: str, markers: Iterable[str]) -> bool:
     return False
 
 
+def is_spoken_farewell(reply: str, farewell: Any, policy: Dict[str, Any]) -> bool:
+    """Match the same utterance or an opening farewell, never a quoted marker mid-answer."""
+    text = _normalize_text(reply)
+    if not text or text_is_explicit_question(text):
+        return False
+    if isinstance(farewell, str) and text == _normalize_text(farewell):
+        return True
+    markers = policy["markers"]["assistant_farewell"]
+    for marker in markers:
+        opening = _normalize_text(marker)
+        if not opening or not text.startswith(opening):
+            continue
+        # An organization name can follow "thanks for calling". Other
+        # markers need a phrase boundary ("take care" vs "take care of").
+        rest = text[len(opening):]
+        if not rest or rest[0] in ".,!;:…。，！":
+            return True
+        if opening in {"thanks for calling", "thank you for calling"} and rest.startswith(" "):
+            return True
+    return False
+
+
 def text_contains_marker_word(text: str, markers: Iterable[str]) -> bool:
     t = _normalize_text(text)
     if not t:
@@ -367,3 +389,20 @@ def text_is_short_polite_closing(text: str) -> bool:
             compact,
         )
     )
+
+
+def text_is_explicit_question(text: str) -> bool:
+    """Positive question evidence; STT may omit punctuation.
+
+    This is not a closing-intent classifier. Callers must separately honor
+    configured closing markers and explicit requests to end the call.
+    """
+    if re.search(r"[?？؟]", text or ""):
+        return True
+    return bool(re.match(
+        r"^(?:(?:please|hi|hello|hey)[,\s]+)*(?:"
+        r"(?:what|why|when|where|who|whose|which|how)\b|"
+        r"(?:can|could|would|will|do|does|did|is|are|was|were|have|has)\s+"
+        r"(?:you|i|we|they|he|she|it|there)\b)",
+        (text or "").strip(), re.IGNORECASE,
+    ))

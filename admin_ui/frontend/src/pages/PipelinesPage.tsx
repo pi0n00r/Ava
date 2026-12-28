@@ -131,7 +131,7 @@ const PipelinesPage = () => {
     const saveConfig = async (newConfig: any) => {
         try {
             const sanitized = sanitizeConfigForSave(newConfig);
-            await axios.post('/api/config/yaml', { content: yaml.dump(sanitized) });
+            await axios.post('/api/config/yaml', { content: yaml.dump(sanitized), form_save: true });
             setConfig(sanitized);
             await refetch();
             return true;

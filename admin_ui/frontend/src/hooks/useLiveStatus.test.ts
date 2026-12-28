@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseSseMessages, useLiveStatus, type LiveStatusSnapshot } from './useLiveStatus';
 
@@ -160,5 +160,26 @@ describe('useLiveStatus', () => {
     expect(result.current.mode).toBe('stream');
 
     unmount();
+  });
+});
+
+describe('silent live-status stream', () => {
+  it('re-fetches after the stream stops delivering snapshots', async () => {
+    vi.useFakeTimers();
+    const stream = new ReadableStream({ start() {}, cancel() {} });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => snapshot(1) })
+      .mockResolvedValueOnce({ ok: true, body: stream })
+      .mockResolvedValueOnce({ ok: true, json: async () => snapshot(2, 'degraded') })
+      .mockResolvedValueOnce({ ok: false, status: 503 });
+    vi.stubGlobal('fetch', fetchMock);
+    const { result, unmount } = renderHook(() => useLiveStatus(1000));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(result.current.snapshot?.event_id).toBe(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(47_500); });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toContain('/api/system/live-status');
+    expect(fetchMock.mock.calls.filter(([url]) => url === '/api/system/live-status')).toHaveLength(2);
+    unmount();
+    vi.useRealTimers();
   });
 });

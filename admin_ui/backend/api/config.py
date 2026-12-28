@@ -965,6 +965,9 @@ def _rotate_backups(base_path: str) -> None:
 
 class ConfigUpdate(BaseModel):
     content: str
+    form_save: bool = False
+    mcp_servers_switched_on: list[str] = []
+    mcp_switched_on: bool = False
     repair_revision: Optional[str] = None
 
 @contextmanager
@@ -1943,7 +1946,53 @@ def _repair_editor_override(content, revision):
                                               recovery_baseline=baseline)
 
 
-def _save_editor_config(content):
+def _drop_stale_mcp_settings(submitted, current, switched_on=(), mcp_switched_on=False):
+    """A form carries ``send_call_context``, ``share_error_text`` and ``speak_field`` along but never sets them: keep
+    each only where the saved server has it now. It turns on MCP (``mcp_switched_on``) or a server (``switched_on``)
+    only if the operator switched it on there."""
+    def servers(document):
+        mcp = document.get("mcp")
+        found = mcp.get("servers") if isinstance(mcp, dict) else None
+        return found if isinstance(found, dict) else {}
+
+    def launch(server):
+        return (server.get("transport") or "stdio", server.get("command") or [], server.get("cwd"),
+                server.get("env") or {}, server.get("url"))
+
+    def value(server, key, default=None):  # the engine also accepts a quoted boolean
+        text = str(server.get(key, default)).strip()
+        return "true" if text.lower() in {"true", "1", "yes", "on", "t", "y"} else text
+
+    def may_be_on(text):  # anything not plainly off may be on once the engine expands it, such as ${VAR:-true}
+        return text.lower() not in {"none", "", "false", "0", "no", "off", "f", "n"}
+
+    def keep_off(new, old, default):  # a new mapping with the saved value, if the form would turn it on
+        enabled = value(new, "enabled", default)
+        if may_be_on(enabled) and enabled != value(old, "enabled", default):
+            return {**new, "enabled": old.get("enabled", default)}
+        return new
+
+    if isinstance(submitted.get("mcp"), dict) and not mcp_switched_on:
+        saved_mcp = current.get("mcp")
+        submitted["mcp"] = keep_off(submitted["mcp"], saved_mcp if isinstance(saved_mcp, dict) else {}, False)
+    saved = servers(current)
+    found = servers(submitted)
+    for name, server in found.items():
+        if not isinstance(server, dict):
+            continue
+        original = saved.get(name)
+        same_launch = isinstance(original, dict) and launch(original) == launch(server)
+        stale = {key for key in ("send_call_context", "share_error_text") if may_be_on(value(server, key))
+                 and not (same_launch and value(original, key) == value(server, key))}
+        if server.get("speak_field") and not (same_launch and original.get("speak_field") == server["speak_field"]):
+            stale.add("speak_field")
+        if stale:  # a new mapping: servers sharing a YAML anchor are the same object
+            found[name] = {key: item for key, item in server.items() if key not in stale}
+        if name not in switched_on:  # a server deleted since the form loaded comes back switched off
+            found[name] = keep_off(found[name], original if isinstance(original, dict) else {"enabled": False}, True)
+
+
+def _save_editor_config(content, *, form_save=False, mcp_servers_switched_on=(), mcp_switched_on=False):
     # Resolve references under the writer lock so a concurrent password rotation
     # cannot be reverted by an older form's unchanged marker.
     with _CONFIG_UPDATE_LOCK:
@@ -1956,6 +2005,11 @@ def _save_editor_config(content):
             restored = restore_config(incoming, current)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
+        if form_save:
+            restored = deepcopy(restored)
+            _drop_stale_mcp_settings(
+                restored, current, mcp_servers_switched_on, mcp_switched_on
+            )
         if not _same(restored, incoming):
             if _same(restored, current):
                 return {
@@ -1971,7 +2025,12 @@ def _save_editor_config(content):
 async def update_yaml_config(update: ConfigUpdate):
     try:
         if update.repair_revision is None:
-            result = await asyncio.to_thread(_save_editor_config, update.content)
+            result = await asyncio.to_thread(
+                _save_editor_config, update.content,
+                form_save=update.form_save,
+                mcp_servers_switched_on=update.mcp_servers_switched_on,
+                mcp_switched_on=update.mcp_switched_on,
+            )
         else:
             result = await asyncio.to_thread(_repair_editor_override, update.content, update.repair_revision)
         return await reconcile_apply_result_with_engine_state(result)
@@ -2745,26 +2804,17 @@ async def test_provider_connection(request: ProviderTestRequest):
         # OLLAMA - Self-hosted LLM
         # ============================================================
         if 'ollama' in provider_name or provider_config.get('type') == 'ollama':
-            import aiohttp
-            base_url = provider_config.get('base_url', 'http://localhost:11434').rstrip('/')
+            from services.admin_destinations import ollama_tags, ProviderValidationError
             try:
-                async with aiohttp.ClientSession() as session:
-                    url = f"{base_url}/api/tags"
-                    timeout = aiohttp.ClientTimeout(total=10)
-                    async with session.get(url, timeout=timeout) as response:
-                        if response.status == 200:
-                            data = await response.json()
-                            models = data.get("models", [])
-                            return {"success": True, "message": f"Connected to Ollama! Found {len(models)} models."}
-                        else:
-                            return {"success": False, "message": f"Ollama returned status {response.status}"}
-            except aiohttp.ClientConnectorError:
-                return {"success": False, "message": "Cannot connect to Ollama. Ensure Ollama is running and accessible."}
-            except asyncio.TimeoutError:
-                return {"success": False, "message": "Connection timeout - is Ollama running?"}
-            except Exception as e:
+                status, models = await ollama_tags(provider_config.get("base_url", "http://localhost:11434"))
+                if status == 200:
+                    return {"success": True, "message": f"Connected to Ollama! Found {len(models)} models."}
+                return {"success": False, "message": f"Ollama returned status {status}"}
+            except ProviderValidationError:
+                return {"success": False, "message": "Check the service hostname, port and scheme. Public endpoints require verified HTTPS."}
+            except Exception:
                 return {"success": False, "message": "Ollama connection failed. Check the configured URL."}
-                
+
         elif 'model' in provider_config or 'stt_model' in provider_config or 'chat_model' in provider_config or 'tts_model' in provider_config:
             # Check if it's Deepgram or OpenAI standard
             # Deepgram often has 'deepgram' in name or model names like 'nova'
