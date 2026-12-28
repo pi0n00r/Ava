@@ -53,15 +53,15 @@ Not every inherited provider, optional integration, sample, or UI path is
 qualified by the maintainers. Validate the intended provider and call path
 before deployment.
 
-## v7.9.0 upstream checkpoint
+## v7.9.1 upstream checkpoint
 
-The v7.9.0 maintenance source integrates selected fixes through upstream
-**v8.0.3** (`feeda17af4f0a6fd83299c650e1a45323985e051`): interrupted
+The v7.9.1 maintenance source integrates selected fixes through upstream
+**v8.0.4** (`76c51693015c976acbc6050071b168e5d742c7eb`): interrupted
 playback-drain recovery, bounded Docker storage-preflight recovery, and verified
 Docker plugin dependency pins. Explicit reasoning settings are preserved.
 See the [selection and exclusions](docs/UPSTREAM_FIX_TRACKING.md) and
-[release notes](docs/releases/v7.9.0.md). This does not enable CPU fallback or
-claim all 8.x features, live-call qualification, or a production upgrade.
+[release notes](docs/releases/v7.9.1.md). This does not enable CPU fallback or
+claim all 8.x features. Recorded Extn-6/7 call acceptance covers those paths only.
 
 ## Docker quick start
 
@@ -101,7 +101,7 @@ For a source-based Admin bootstrap, use the maintained branch and review the
 preflight findings before allowing its explicit system/configuration repairs:
 
 ```bash
-git clone --branch v7.9.0 https://github.com/pi0n00r/Ava.git
+git clone --branch v7.9.1 https://github.com/pi0n00r/Ava.git
 cd Ava
 ./preflight.sh
 # Review the complete findings before authorizing changes.
