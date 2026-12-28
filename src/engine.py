@@ -130,6 +130,7 @@ from src.pipelines.base import LLMResponse
 from .pipelines.google import GoogleGenerationIncompleteError
 from src.tools.telephony.hangup_policy import (
     DEFAULT_HANGUP_MARKERS,
+    is_spoken_farewell,
     resolve_effective_hangup_policy,
     resolve_hangup_policy,
     text_contains_end_call_intent,
@@ -11308,6 +11309,7 @@ class Engine:
         playback_type: str = "pipeline-tts",
         pause_after_prefix: Optional[str] = None,
         pause_ms: int = 0,
+        require_complete: bool = False,
     ) -> Optional[str]:
         """Synthesize one pipeline response onto the call-owned media stream.
 
@@ -11328,6 +11330,10 @@ class Engine:
         if not stream_id:
             raise RuntimeError("start_streaming_playback returned no stream_id")
 
+        completion = (
+            self.streaming_playback_manager.stream_completion(call_id, stream_id)
+            if require_complete else None
+        )
         logger.info(
             "Pipeline tool continuation streaming started",
             call_id=call_id,
@@ -11366,6 +11372,8 @@ class Engine:
             )
             if not drained:
                 raise _PipelinePlaybackInterrupted("Streaming response interrupted before drain")
+            if completion is not None and (not completion.done() or not completion.result()):
+                return None
             logger.info(
                 "Pipeline tool continuation streaming completed",
                 call_id=call_id,
@@ -21822,6 +21830,9 @@ class Engine:
 
                     recovered = False
                     recovery_stream_drained = False
+                    reply_stream_completion = None
+                    reply_audio_started = False
+                    reply_file_drained = False
                     if not self._pipeline_output_allowed(
                         call_id, session, stage="turn-start"
                     ):
@@ -22198,6 +22209,11 @@ class Engine:
                                 await tts_stream_task
                                 tts_stream_task = None
 
+                            # Observe the original stream before its sentinel can clean it up.
+                            if (stream_id is not None and first_tts_ts is not None
+                                    and callable(getattr(self.streaming_playback_manager, "stream_completion", None))):
+                                reply_stream_completion = self.streaming_playback_manager.stream_completion(call_id, stream_id)
+                                reply_audio_started = True
                             # End-of-segment sentinel
                             if stream_id is not None:
                                 await self._put_pipeline_stream_chunk(
@@ -22721,6 +22737,9 @@ class Engine:
                                         call_id, stream_id, stream_q, tts_chunk
                                     )
 
+                                if first_tts_ts is not None and callable(getattr(self.streaming_playback_manager, "stream_completion", None)):
+                                    reply_stream_completion = self.streaming_playback_manager.stream_completion(call_id, stream_id)
+                                    reply_audio_started = True
                                 # End-of-segment sentinel
                                 await self._put_pipeline_stream_chunk(
                                     call_id, stream_id, stream_q, None
@@ -22766,6 +22785,8 @@ class Engine:
                                     if tts_bytes:
                                         tts_bytes = self._pipeline_audio_for_file_playback(pipeline.tts_options, bytes(tts_bytes))
                                         playback_id = await self.playback_manager.play_audio(call_id, tts_bytes, "pipeline-tts")
+                                        reply_stream_completion = None
+                                        reply_audio_started = bool(playback_id)
                                 except Exception:
                                     logger.debug("Pipeline file-playback fallback failed", call_id=call_id, exc_info=True)
                                     if not tool_calls:
@@ -22812,6 +22833,7 @@ class Engine:
                                         self._pipeline_audio_for_file_playback(pipeline.tts_options, bytes(tts_bytes)),
                                         "pipeline-tts",
                                     )
+                                    reply_audio_started = bool(playback_id)
                                     try:
                                         if playback_id and t_start is not None:
                                             _TURN_RESPONSE_SECONDS.labels(pipeline_label, provider_label).observe(max(0.0, time.time() - t_start))
@@ -22854,8 +22876,14 @@ class Engine:
                         # Wait for playback to finish before executing tools (especially transfer/hangup)
                         if playback_id:
                             try:
-                                # Best effort wait to let user hear the response
-                                await asyncio.sleep(len(response_text) * 0.08)
+                                # A file PlaybackFinished receipt can prove complete audio; a
+                                # stream still needs its separate end-of-stream receipt.
+                                if reply_audio_started and reply_stream_completion is None:
+                                    reply_file_drained = bool(await self.playback_manager.wait_for_playback_end(
+                                        call_id, playback_id, timeout_sec=len(response_text) * 0.08 + 3.0,
+                                    ))
+                                else:
+                                    await asyncio.sleep(len(response_text) * 0.08)
                             except Exception:
                                 pass
                         elif _streaming_handled and response_text and not recovery_stream_drained:
@@ -23063,25 +23091,40 @@ class Engine:
                                         )
                                         return
 
-                                    # Handle Hangup (AAVA-85 Fix)
+                                    # Do not speak a second goodbye when the same closing
+                                    # was already delivered by this turn's ordinary reply.
                                     if result.get("will_hangup"):
-                                        farewell_drained = False
-                                        duration_sec = 0.0
                                         farewell = result.get("message")
+                                        reuse = (
+                                            canonical_tool == "hangup_call"
+                                            and result.get("status") == "success"
+                                            and result.get("next_step") == "hangup"
+                                            and reply_audio_started
+                                            and is_spoken_farewell(response_text, farewell, hangup_policy)
+                                        )
+                                        if reuse and reply_stream_completion is not None:
+                                            done, _ = await asyncio.wait({reply_stream_completion}, timeout=3.0)
+                                            reuse = bool(done and not reply_stream_completion.cancelled()
+                                                         and reply_stream_completion.result())
+                                        elif reuse:
+                                            reuse = reply_file_drained
+                                        if reuse:
+                                            await self._terminate_call_after_audio(
+                                                call_id, reason="pipeline_hangup_call",
+                                                call_outcome="agent_hangup", expected_session=session,
+                                                audio_drain_confirmed=reply_file_drained,
+                                                audio_already_drained=True,
+                                            )
+                                            return
+                                        farewell_drained = False
                                         if farewell:
-                                            # Add farewell to conversation history for email
                                             conversation_history.append(_ts_msg("assistant", farewell))
                                             session.conversation_history = list(conversation_history)
                                             await self.session_store.upsert_call(session)
-                                            logger.info("Farewell added to conversation history", call_id=call_id)
-                                            
                                             farewell_drained = await self._play_pipeline_completion_farewell(call_id, pipeline, farewell)
-                                        
                                         await self._terminate_call_after_audio(
-                                            call_id,
-                                            reason="pipeline_hangup_call",
-                                            call_outcome="agent_hangup",
-                                            expected_session=session,
+                                            call_id, reason="pipeline_hangup_call",
+                                            call_outcome="agent_hangup", expected_session=session,
                                             audio_drain_confirmed=farewell_drained,
                                             audio_already_drained=True,
                                         )
@@ -23147,6 +23190,7 @@ class Engine:
                                                 ),
                                             )
                                             if llm_response:
+                                                continuation_audio_confirmed = False
                                                 # Handle text response if present
                                                 if getattr(llm_response, 'text', None):
                                                     response_text = llm_response.text.strip()
@@ -23173,12 +23217,14 @@ class Engine:
 
                                                         if self._pipeline_tts_uses_streaming(pipeline):
                                                             try:
-                                                                await self._stream_pipeline_tts_text(
+                                                                streamed_id = await self._stream_pipeline_tts_text(
                                                                     call_id,
                                                                     session,
                                                                     pipeline,
                                                                     response_text,
+                                                                    require_complete=bool(getattr(llm_response, "tool_calls", None)),
                                                                 )
+                                                                continuation_audio_confirmed = bool(streamed_id)
                                                             except _PipelinePlaybackInterrupted:
                                                                 logger.info(
                                                                     "Pipeline tool continuation interrupted",
@@ -23204,11 +23250,11 @@ class Engine:
                                                                 )
                                                                 duration_sec = len(tts_bytes) / 8000.0
                                                                 if pid:
-                                                                    await self.playback_manager.wait_for_playback_end(
+                                                                    continuation_audio_confirmed = bool(await self.playback_manager.wait_for_playback_end(
                                                                         call_id,
                                                                         pid,
                                                                         timeout_sec=(duration_sec + 3.0),
-                                                                    )
+                                                                    ))
                                                 
                                                 # Handle tool calls (with or without text)
                                                 if getattr(llm_response, 'tool_calls', None):
@@ -23469,9 +23515,21 @@ class Engine:
                                                                 )
                                                                 return
                                                             if next_result.get("will_hangup"):
-                                                                farewell_drained = False
-                                                                duration_sec = 0.0
                                                                 farewell = next_result.get("message", "Goodbye!")
+                                                                reuse = (
+                                                                    next_canonical_name == "hangup_call"
+                                                                    and next_result.get("status") == "success"
+                                                                    and next_result.get("next_step") == "hangup"
+                                                                    and continuation_audio_confirmed
+                                                                    and is_spoken_farewell(response_text, farewell, hangup_policy)
+                                                                )
+                                                                if reuse:
+                                                                    await self._terminate_call_after_audio(
+                                                                        call_id, reason="pipeline_followup_hangup_call",
+                                                                        call_outcome="agent_hangup", expected_session=session,
+                                                                        audio_drain_confirmed=False,
+                                                                    )
+                                                                    return
                                                                 conversation_history.append(_ts_msg("assistant", farewell))
                                                                 session.conversation_history = list(conversation_history)
                                                                 await self.session_store.upsert_call(session)

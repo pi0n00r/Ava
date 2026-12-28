@@ -48,6 +48,7 @@ interface SseMessage {
 
 const SNAPSHOT_URL = '/api/system/live-status';
 const STREAM_URL = '/api/system/live-status/stream';
+const STREAM_STALE_MS = 45_000;
 
 const authHeaders = (token: string | null): HeadersInit =>
     token ? { Authorization: `Bearer ${token}` } : {};
@@ -100,9 +101,12 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
         let pollTimer: ReturnType<typeof setTimeout> | null = null;
         let stopped = false;
         let streamReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+        let streamWatchdog: ReturnType<typeof setInterval> | null = null;
+        let lastSnapshotAt = performance.now();
 
         const applySnapshot = (next: LiveStatusSnapshot) => {
             setSnapshot(next);
+            lastSnapshotAt = performance.now();
             setError(null);
             setLoading(false);
         };
@@ -135,7 +139,14 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
             streamReader = reader;
             const decoder = new TextDecoder();
             let buffer = '';
+            // A silent stream can leave an old healthy snapshot on screen forever.
+            streamWatchdog = setInterval(() => {
+                if (performance.now() - lastSnapshotAt > STREAM_STALE_MS) {
+                    reader.cancel().catch(() => {});
+                }
+            }, 1000);
 
+            try {
             while (!stopped) {
                 const { value, done } = await reader.read();
                 if (done) {
@@ -149,6 +160,10 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
                     applySnapshot(JSON.parse(message.data));
                 }
             }
+            } finally {
+                if (streamWatchdog) clearInterval(streamWatchdog);
+                streamWatchdog = null;
+            }
         };
 
         const pollOnce = async () => {
@@ -161,6 +176,7 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
             } catch (err: any) {
                 if (controller.signal.aborted || stopped) return;
                 if (!controller.signal.aborted) {
+                    setConnected(false);
                     setError(err?.message || 'live-status snapshot failed');
                     setLoading(false);
                 }
@@ -188,6 +204,7 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
             controller.abort();
             streamReader?.cancel().catch(() => {});
             clearPollTimer();
+            if (streamWatchdog) clearInterval(streamWatchdog);
         };
     }, [fetchSnapshot, pollIntervalMs, token]);
 
