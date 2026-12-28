@@ -68,6 +68,8 @@ Post-checkpoint selections for v7.9.0: [`47b09f80`](https://github.com/hkjarral/
 
 "Adapted" means the relevant behavior was reworked for this fork. "Partial" and "Pending" identify upstream fixes that still need a separate 7.x design and test. Release notes describe only the selected behavior.
 
+Ava v7.9.1 packages the adapted rows below from the reviewed v8.0.4 delta. Excluded and partial rows remain as recorded.
+
 ## v8.0.4 delta review for the 7.x line
 
 Upstream v8.0.3 is `feeda17af4f0a6fd83299c650e1a45323985e051`; v8.0.4 is `76c51693015c976acbc6050071b168e5d742c7eb`. The 7.x fork does not adopt the upstream version number or the 8.x architecture. This review records selected behavior, not a claim of full v8.0.4 equivalence.

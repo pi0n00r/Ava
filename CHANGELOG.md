@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.9.1] - 2026-12-28
+
+### Fixed
+
+- Backport reviewed upstream v8.0.4 fixes for the existing 7.x audio, Admin live-status, media-access, direct-question hangup, ElevenLabs, no-input, MCP form-save, speech-field, and farewell paths.
+- Pin the patched Admin CSS selector parser. Preserve Python 3.11 in production and supply audioop-lts only for Python 3.13 and newer.
+- Retain each included and excluded upstream disposition in the fix tracker; new providers and the 8.x pipeline migration remain outside this release.
+
+The merged source at 6b8e0e73 passed its selected source and image workflow. Recorded caller tests accepted inbound Extn-6 and outbound Extn-6/7, including Sandeep-specific memo deposit. The v7.8.5 LKG remains the rollback anchor.
+
 ## [7.9.0] - 2026-12-21
 
 ### Fixed

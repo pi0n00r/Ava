@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "project": "Ava",
-  "release": "7.9.0",
-  "sourceCommit": "83a0839bf7057112ca790a477136c05775794d0b",
-  "sourceTree": "8fe2743f8481e12aa3e7bd6e4ffb6ff0d84a5805",
+  "release": "7.9.1",
+  "sourceCommit": "6b8e0e73b95ba3ef9665389ac890379e4a7801ba",
+  "sourceTree": "30c00236972b4539c5bc009e9b8bde52e85b5f5a",
   "reconstructionBoundaryCommit": "ac59ca088cacd76d71291bf9bec6827c104f913f",
   "upstreamBaseCommit": "64df6909c865da3c067d4bc639b40241852339b5",
   "provenanceBridgeCommit": "4546da569ff13e07976a0cb34c1953a1b71a89dc",
@@ -322,12 +322,12 @@
     "leadTimeSourcePullRequest": "https://github.com/pi0n00r/Ava/pull/14",
     "leadTimeSourceCommit": "ee6bfdf7853dd492a145caf7d313fec17214cb45"
   },
-  "upstreamFixesReviewedThrough": "feeda17af4f0a6fd83299c650e1a45323985e051",
+  "upstreamFixesReviewedThrough": "76c51693015c976acbc6050071b168e5d742c7eb",
   "upstreamFixesPolicy": "Select compatible 7.x corrections to existing providers; this release excludes new providers and the 8.x migration.",
   "upstreamSelectedFixCheckpoint": {
-    "version": "8.0.3",
-    "commit": "feeda17af4f0a6fd83299c650e1a45323985e051",
+    "version": "8.0.4",
+    "commit": "76c51693015c976acbc6050071b168e5d742c7eb",
     "policy": "Selective integration; pending and excluded scopes remain in docs/UPSTREAM_FIX_TRACKING.md",
-    "release": "7.9.0"
+    "release": "7.9.1"
   }
 }
